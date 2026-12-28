@@ -277,3 +277,161 @@ identity depended on unrelated evidence.
 * A changed `learning.visual_group_max_frames` now means a full visual relearn (a new plan revision) rather than a
   silent regroup.
 * No prompt or output schema changed, so prompt versions stay. Store `SCHEMA_VERSION` is 4.
+
+## ADR-025: V0.3 acceptance fixes (evaluator semantics, reinspection resolution, persisted domain, read-only views)
+
+**Status.** Accepted for V0.3 final acceptance. The user approved D1–D5 and migration to schema 5 in the post-audit
+directive of 2026-12-29 (regression-first, no live AI). Five defects come from the post-V0.3 audit
+(docs/SCALABILITY_AUDIT.md §3). Each was reproduced on `af48bee` with synthetic fixtures before it was fixed
+(tests/test_v03_acceptance_fixes.py).
+
+**Decisions.**
+1. **D1, practical claims versus negation, uncertainty and warnings (`learn-validate-v2`).** A practical-success term
+   (`PRACTICAL_CLAIM`) is exempt only in three narrow forms, and the exemption is reported per term
+   (`practical_claim_exemption`):
+   - *negation*: a clear negator directly before the term, with only filler words in between ("not guaranteed",
+     "no win rate is given", "tidak pasti");
+   - *uncertainty*: the term followed by a not-established predicate ("the win rate has not been measured", "is
+     unknown");
+   - *warning*: a prohibition verb phrase within the same clause ("do not assume … is guaranteed", "jangan anggap").
+   There is no blanket negation exemption. Affirmative terms, "not only/just …", ambiguous phrasing and a mixed
+   sentence with an affirmative term elsewhere still flag. Validation output records `rules_version`.
+2. **D2, verdict semantics (`grade-v2`).** Every graded answer carries one of seven mutually distinguishable semantic
+   classes: `correct_supported`, `correct_absence_recognized`, `correct_not_demonstrated`, `unsupported`,
+   `contradicted`, `insufficient_evidence` and `human_adjudication_required`. It also carries the rule that fired and,
+   for review cases, a *candidate* class, which is a hint for the reviewer and never a score.
+   - A verdict case answered with the open label `answered` goes to review:
+     `needs_review_not_demonstrated_candidate` when the key says the visual does not show it, otherwise
+     `needs_review_verdict_not_committed`.
+   - An open case keyed "the source gives none", answered `insufficient_knowledge`, becomes
+     `needs_review_declined_absence_key`.
+   - A correct verdict without any expected citation becomes `needs_review_citation_differs` (v1 passed it).
+   - The opposite verdict is `contradicted` (fail), and a decline on a substantive key is `insufficient_evidence`
+     (`fail_declined`). Controls and fabricated references are unchanged.
+   - **No absence answer is classified correct automatically, and nothing that failed under v1 passes under v2**
+     (property-tested over all outcomes).
+3. **Separate re-grades.** `uvle comprehension regrade` grades stored answers again with the current grader. The
+   results go to `comprehension_regrades`, keyed by result and grader version (idempotent). Each row records the
+   original outcome, the semantic and candidate class, the rule, and provenance: grader version, module, UVLE
+   version, `ai_calls: 0`, source result id and creation time, and SHA-256 hashes of the case and the answer.
+   `comprehension_results`, the original score, is never modified.
+4. **D3, reinspection resolution (`reinspection-link-v1`).** Timestamp overlap alone never resolves a
+   `needs_reinspection` frame. A frame is resolved only by a reinspection request that satisfies all of these:
+   - it was issued by a stage that flagged the frame (`requested_by` maps to the stage's task);
+   - its window, the requested range or the result frames widened by one analysis interval, covers the frame;
+   - at least one other result frame has a clear accepted observation;
+   - no result frame is still unclear.
+   The coverage entry records the rule, the flagging stage, the request, the request reason and the resolving
+   evidence. A writing operation appends it to `coverage_resolutions`, which is never updated or deleted, so the
+   original finding and its resolution are both kept.
+5. **D4, persisted domain.** The domain an episode is learned under is stored in `episode_learning_settings`
+   (store schema v5) with an origin: `first_run`, `backfilled_from_knowledge` or `changed` (which keeps the previous
+   value).
+   - Migration 5 backfills only when every knowledge record of the episode carries the same single domain, and it
+     records the method and the counts. Episodes with no knowledge or mixed domains get no row: the domain is never
+     inferred, and status reports it as not recorded.
+   - Omitting `--domain` uses the stored domain. An explicit equal value changes nothing. A different explicit value
+     is refused unless `--change-domain` is given; then only the domain-dependent stages (synthesis, comprehension)
+     become stale, while visual stages and evidence are kept.
+6. **D5, logically read-only inspection.** These commands open the workspace in a *view*: `episodes list`, `status`,
+   `transcript status|revisions`, `learn status|plan|coverage`, `knowledge list|inspect`, `comprehension cases` and
+   `report episode`.
+   - A view is a transaction or savepoint that is always rolled back (`ProjectStore.view`, `Workspace.open(view=True)`).
+   - It skips crash recovery, so it never marks another process's running work as interrupted.
+   - A plan proposed inside a view is reported as not recorded. Executing a stage records the active plan first and
+     refuses a stage whose plan or group membership differs (`_prepare_group`).
+   - Calculation is separate from persistence (`coverage_report(persist=False)`). A stale or missing coverage record
+     is reported as a note and is not repaired; only a learning run or `knowledge validate` persists it.
+   - The single exception is a schema migration on first open, which is structural, idempotent and records its
+     provenance.
+7. **Comprehension checkpoint.** The comprehension fingerprint now covers exactly what the answering call sees:
+   prompt version, schema, and the answer package (knowledge content and questions; never validation status or the
+   answer key). A status-only revalidation therefore does not invalidate answers.
+   - Checkpoints under the previous formula are re-keyed by `knowledge validate`, recorded in the stage detail, only
+     when all of these hold: the stored `package.json` is identical to the current package; the task's prompt
+     version matches; its schema version matches.
+   - Otherwise the checkpoint stays stale.
+8. Revalidation archives a superseded `validation.json` as `validation.superseded-<time>.json` before writing.
+
+**Consequences.**
+* Episode 91, all with 0 calls (`ai_calls` 18):
+  - 1 false-positive flag cleared (35 supported, 3 flagged);
+  - the SUPPORTING frame at 119.78 s is resolved via request 10;
+  - the domain `trading` is backfilled from 38 records;
+  - comprehension was re-keyed after verification;
+  - re-grade: `3f8c08c2` and `0ef24a7b` are now `needs_review_*`, while the original scores stay 9 pass,
+    8 needs_review, 1 fail, 1 fail_declined.
+* ADR-024 is untouched: groups and plans are identical before and after, and every task and episode file except the
+  archived `validation.json` files is byte-identical.
+* A first version of migration 5 had been applied to the private workspace before these semantics were tightened.
+  Following the rule that an applied migration is never edited, that database was archived and the workspace was
+  restored to schema 4 before the final migration was applied.
+* No prompt or output schema changed, so no prompt version bump. No config field changed. Store `SCHEMA_VERSION`
+  is 5.
+* Unchanged-row writes (fixed 2026-12-29). Revalidation used to rewrite `updated_at` on unchanged knowledge and
+  coverage rows. Both upserts now update only when a value changed, and coverage rows no longer go through
+  delete-and-reinsert (tests/test_v03_adjudication.py `UnchangedRowsTests`). On Episode 91 a second
+  `knowledge validate` now leaves the database identical.
+* **First migration 5 (incident).** It existed only in the uncommitted working tree and was applied to one private
+  workspace database. It was never committed, pushed or packaged: `af48bee`, `origin/main` and the source zip are
+  all schema 4. That database was archived as a backup file and the workspace restored to schema 4 before the final
+  migration 5. No incompatible schema-5 database exists in distribution. Forward-only rule for the archived file:
+  never open it with UVLE. If it is ever needed, restore the pre-v5 backup and migrate forward. Migration 5 is now
+  frozen; any later change is a new migration.
+* Rollback: restore the pre-v5 database backup. Schema-4 code refuses a schema-5 database by design.
+
+## ADR-027: Human adjudication score set (2026-12-29, V0.3)
+
+**Status.** Accepted for V0.3 final acceptance. The user approved the Episode 91 decisions in the directive
+"UVLE V0.3 final acceptance and V0.3.1 implementation".
+
+**Context.** After D1–D5 and deterministic revalidation, 10 comprehension answers and 3 flagged records needed human
+decisions. One more record and one coverage resolution needed a confirmation. Human decisions must never overwrite
+the original automatic scores, the deterministic re-grades or the validator's status. A semantically correct answer
+can still be deficient in citation or verdict classification.
+
+**Decisions.**
+1. **Separate table.** Human decisions go to `human_adjudications` (store schema 6), which is append-only. One row
+   per (adjudication set, subject kind, subject). Revising a decision means recording a new set; the earlier row is
+   kept. The subject kinds are:
+   - `comprehension_case`: `correct`, `partially_correct` or `incorrect`;
+   - `knowledge_record`: `confirm_supported`, `keep_flagged` or `reject_operational`;
+   - `coverage_item`: `acknowledge_resolution`.
+2. **Bound to the judged subject.** Each decision carries the SHA-256 of exactly what was reviewed:
+   - for a comprehension case, the stored case and answer;
+   - for a knowledge record, the record plus its validation status and validation;
+   - for a coverage item, the coverage resolution.
+   A mismatch refuses the whole decision file, and nothing is recorded. A later change to the subject makes the
+   decision "stale"; it is then reported, not counted.
+3. **Three dimensions for comprehension.** Semantic correctness (the decision), citation (`complete`,
+   `complete_with_additional`, `incomplete`, `alternative_equivalent`) and verdict classification (`correct` or
+   `mismatch`) are stored separately.
+   - The verdict dimension must equal the stored facts.
+   - The citation dimension must agree with the stored citations.
+   - UVLE also stores its own deterministic facts: missing and additional citations, expected and given verdict.
+   A correct decision therefore cannot erase a deficiency.
+4. **Knowledge dispositions do not change validation.** `validation_status` stays the validator's result and
+   revalidation never touches the decisions. `reject_operational` excludes a record from authoritative knowledge,
+   executable rules, numerical parameters and released Agent Skills (`adjudication.excluded_knowledge`). The record,
+   its evidence and its history are kept.
+5. **Who records.** Only `uvle adjudicate record --file … --yes`, run by the user or on the user's explicit decision
+   for that package (rule 17 extended). Provenance records:
+   - the method (for Episode 91: user-approved AI-assisted review of a package prepared from stored data);
+   - the approval reference and the package path with its SHA-256;
+   - the UVLE version, and `ai_calls: 0`;
+   - a scope note that this is not independent expert verification of the source's method.
+   `adjudicate list` and `adjudicate digest` are read-only views.
+6. **Reporting.** The episode report shows three things separately:
+   - the original automatic score;
+   - the re-grades;
+   - the human set: decisions, the combined semantically-correct count, and the citation and verdict deficiencies
+     that remain, stated as evidence of source comprehension only.
+
+**Consequences.**
+* Episode 91 (set `EP91-V03-final`, 15 decisions, 0 calls):
+  - Comprehension: original 9 pass; human 10 correct; combined 19 of 19 semantically correct.
+  - Citation deficiencies kept: 3. Verdict-classification mismatches kept: 2.
+  - Knowledge: 2 kept flagged (anchor unknown; not eligible as executable parameters; eligible for cross-episode
+    clarification), 1 rejected as operational knowledge, 1 confirmed supported.
+  - The coverage resolution is acknowledged.
+* Store `SCHEMA_VERSION` is 6. Migration 6 only adds the table.

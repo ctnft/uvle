@@ -219,6 +219,25 @@ Not in V0.2:
   - knowledge of the old revision (`needs_revalidation`);
   - findings of the old revision (`stale`).
   Visual learning stages and frames are untouched.
+* **Evaluation semantics and read-only views (ADR-025).** Changes:
+  - Practical-claim terms are exempt only when directly negated, stated as unknown or used in a warning
+    (`learn-validate-v2`); affirmative, ambiguous and mixed sentences still flag.
+  - The grader (`grade-v2`) gives each answer one of seven semantic classes. Label mismatches that are not wrong
+    answers go to `needs_review_*` with a candidate class, never to pass.
+  - Re-grades are stored separately (`comprehension_regrades`) with evaluator version and provenance; the original
+    results are kept.
+  - A `needs_reinspection` mark is resolved only by a clear reinspection requested by the flagging stage whose
+    window covers the frame (`reinspection-link-v1`); the resolution history is append-only
+    (`coverage_resolutions`).
+  - The episode's learning domain is persisted (`episode_learning_settings`, schema v5) with its origin; it is never
+    inferred for unknown or mixed domains.
+  - Inspection commands run in a rolled-back view without crash recovery; a stale coverage record is reported, not
+    repaired.
+  - The comprehension checkpoint covers exactly the answer package the model saw.
+* **Human adjudication (ADR-027).** Human decisions live in `human_adjudications` (schema v6), which is append-only.
+  Each decision is bound by hash to the exact stored answer, record or resolution. Semantic, citation and verdict
+  dimensions are kept apart, and a decision never changes original scores, re-grades or validation status. A
+  `reject_operational` record is excluded from authoritative knowledge and Skills but kept.
 * **Learning plan and visual groups (ADR-024).** The first plan for an episode fixes the membership of every visual
   group in `learning_plans` / `visual_groups` (schema v4). Each group stores:
   - its stable stage key, plan ID, ordered frame IDs and their hashes and importance;

@@ -14,7 +14,7 @@ from .transcript import revisions as rv
 
 # -- transcript ------------------------------------------------------------------------------------------
 def cmd_transcript(args, config, root) -> int:
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=args.transcript_command in ("status", "revisions"))
     try:
         episode = _episode(ws, args.episode)
         store = ws.store
@@ -122,12 +122,14 @@ def _legacy_text(report: dict) -> str:
 def _engine(ws, args):
     from .learning.engine import LearningEngine
     return LearningEngine(ws, _episode(ws, args.episode), domain=getattr(args, "domain", None),
+                          allow_domain_change=getattr(args, "change_domain", False),
                           log=(lambda m: print(m, flush=True)))
 
 
 def _stage_lines(state: dict) -> list[str]:
     t = state["transcript"]
-    lines = [f"{state['episode']}  domain={state['domain']}  transcript rev {t['revision']} ({t['review_state']})"]
+    lines = [f"{state['episode']}  domain={state['domain']} ({state.get('domain_origin', '?')})  transcript rev "
+             f"{t['revision']} ({t['review_state']})"]
     if state.get("plan"):
         pl = state["plan"]
         lines.append(f"  learning plan {pl['id']} (revision {pl['revision']}, {pl['origin']}, {pl['created_at']}); "
@@ -142,6 +144,7 @@ def _stage_lines(state: dict) -> list[str]:
     e = state["estimate"]
     lines.append(f"calls still needed: {e['calls_minimum']} (with follow-ups up to {e['calls_with_followups']}; "
                  f"worst case with retries {e['calls_worst_case']}; cap per run {e['cap_per_run']})")
+    lines += [f"note: {n}" for n in state.get("notices", [])]
     lines.append(f"learning complete: {state['learning_complete']}")
     lines += [f"  - {r}" for r in state["incomplete_because"][:12]]
     return lines
@@ -153,7 +156,7 @@ def cmd_learn(args, config, root) -> int:
     from .learning.engine import LearningBlocked
     from .util.hashing import fingerprint
     from . import __version__
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=args.learn_command in ("status", "plan", "coverage"))
     try:
         engine = _engine(ws, args)
         sub = args.learn_command
@@ -199,7 +202,7 @@ def cmd_learn(args, config, root) -> int:
 
 
 def cmd_knowledge(args, config, root) -> int:
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=args.knowledge_command in ("list", "inspect"))
     try:
         store = ws.store
         if args.knowledge_command == "inspect":
@@ -214,13 +217,24 @@ def cmd_knowledge(args, config, root) -> int:
                         "SELECT evidence_id FROM knowledge_evidence WHERE knowledge_id=?", (row["id"],))],
                     "history": [dict(h) for h in store.query("SELECT from_status, to_status, reason, created_at FROM "
                                                              "knowledge_status_history WHERE knowledge_id=? ORDER BY id",
-                                                             (row["id"],))]}
+                                                             (row["id"],))],
+                    "human_adjudications": [{"set": h["adjudication_set"], "decision": h["decision"],
+                                             "dimensions": json.loads(h["dimensions_json"]),
+                                             "findings": json.loads(h["findings_json"]), "created_at": h["created_at"]}
+                                            for h in store.query("SELECT * FROM human_adjudications WHERE "
+                                                                 "subject_kind='knowledge_record' AND subject_id=? "
+                                                                 "ORDER BY id", (row["id"],))]}
             _out(data, True)
             return 0
         engine = _engine(ws, args)
         if args.knowledge_command == "validate":
             counts = engine.revalidate()
-            _out(counts, args.json, "revalidated (deterministic, no AI): " + (json.dumps(counts) or "nothing"))
+            rekey = getattr(engine, "last_rekey", None)
+            text = "revalidated (deterministic, no AI): " + (json.dumps(counts) or "nothing")
+            if rekey is not None:
+                text += ("\ncomprehension checkpoint re-keyed (stored answer package identical)" if rekey["rekeyed"]
+                         else "\ncomprehension checkpoint NOT re-keyed: " + json.dumps(rekey["checks"]))
+            _out(counts | ({"comprehension_rekey": rekey} if rekey is not None else {}), args.json, text)
             return 0
         sql = "SELECT * FROM knowledge_records WHERE episode_id=?"
         params: list = [engine.episode_id]
@@ -231,17 +245,21 @@ def cmd_knowledge(args, config, root) -> int:
             sql += " AND validation_status=?"
             params.append(args.status)
         rows = store.query(sql + " ORDER BY kind, id", tuple(params))
+        from .learning.adjudication import latest
+        human = latest(store, engine.episode_id, "knowledge_record")
         data = [{"id": r["id"], "kind": r["kind"], "claim_class": r["claim_class"], "status": r["validation_status"],
+                 "human_decision": human[r["id"]]["decision"] if r["id"] in human else None,
                  "statement": r["statement"], "stage": r["stage_key"]} for r in rows]
-        _out(data, args.json, "\n".join(f"{d['id']}  {d['status']:18} {d['kind']:22} {d['claim_class']:28} "
-                                       f"{d['statement'][:90]}" for d in data) or "(no knowledge records)")
+        _out(data, args.json, "\n".join(f"{d['id']}  {d['status']:18} {(d['human_decision'] or '-'):18} "
+                                       f"{d['kind']:22} {d['claim_class']:28} {d['statement'][:80]}"
+                                       for d in data) or "(no knowledge records)")
         return 0
     finally:
         ws.close()
 
 
 def cmd_comprehension(args, config, root) -> int:
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=args.comprehension_command == "cases")
     try:
         engine = _engine(ws, args)
         if args.comprehension_command == "cases":
@@ -250,15 +268,80 @@ def cmd_comprehension(args, config, root) -> int:
                                             f"{c['question'][:100]}" for c in cases) or "(no cases: no supported "
                                                                                        "knowledge yet)")
             return 0
+        if args.comprehension_command == "regrade":
+            from .learning.engine import LearningBlocked
+            try:
+                result = engine.regrade_comprehension()
+            except LearningBlocked as exc:
+                print(f"blocked: {exc}", file=sys.stderr)
+                return 2
+            lines = [f"re-graded with {result['grader_version']} (deterministic, no AI); original results unchanged; "
+                     f"{result['inserted']} new re-grade row(s)",
+                     "original: " + json.dumps(dict(sorted(result["original_counts"].items()))),
+                     "re-grade: " + json.dumps(dict(sorted(result["counts"].items())))]
+            lines += [f"  {c['case_id']}: {c['original']} -> {c['regraded']}" for c in result["changed"]]
+            _out(result, args.json, "\n".join(lines))
+            return 0
         args.only, args.learn_command = "comprehension", "run"
     finally:
         ws.close()
     return cmd_learn(args, config, root)
 
 
+def cmd_adjudicate(args, config, root) -> int:
+    from .learning import adjudication as adj
+    if args.adjudicate_command == "record" and not args.yes:
+        print("refused: recording human decisions needs --yes, run by you or on your explicit instruction for this "
+              "package", file=sys.stderr)
+        return 2
+    ws = _open(args, config, root, view=args.adjudicate_command != "record")
+    try:
+        engine = _engine(ws, args)
+        if args.adjudicate_command == "digest":
+            digest = adj.subject_digest(ws.store, engine.episode_id, args.kind, args.subject)
+            if not digest:
+                print(f"error: no {args.kind} {args.subject}", file=sys.stderr)
+                return 2
+            _out({"kind": args.kind, "subject": args.subject, "sha256": digest}, args.json, digest)
+            return 0
+        if args.adjudicate_command == "list":
+            items = adj.load(ws.store, engine.episode_id)
+            _out(items, args.json, "\n".join(f"{i['adjudication_set']}  {i['subject_kind']:18} {i['subject_id']:36} "
+                                             f"{i['decision']}" for i in items) or "(no human decisions recorded)")
+            return 0
+        try:
+            payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: cannot read decision file: {exc}", file=sys.stderr)
+            return 2
+        package_sha = None
+        if payload.get("package"):
+            try:
+                package = ws.resolve(payload["package"])
+            except Exception as exc:                       # noqa: BLE001 - reported, nothing recorded
+                print(f"error: package path: {exc}", file=sys.stderr)
+                return 2
+            if not package.is_file():
+                print(f"error: reviewed package not found: {payload['package']}", file=sys.stderr)
+                return 2
+            from .util.hashing import sha256_file
+            package_sha = sha256_file(package)
+        try:
+            recorded = adj.record(ws.store, engine.episode_id, payload, package_sha256=package_sha)
+        except adj.AdjudicationError as exc:
+            print(f"refused (nothing recorded): {exc}", file=sys.stderr)
+            return 2
+        _out(recorded, args.json, f"recorded {len(recorded)} human decision(s) in set {payload['adjudication_set']}; "
+                                  "original results, re-grades and validation are unchanged\n" +
+             "\n".join(f"  {r['kind']:18} {r['subject']:36} {r['decision']}" for r in recorded))
+        return 0
+    finally:
+        ws.close()
+
+
 def cmd_report(args, config, root) -> int:
     from .learning.report import build
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=True)      # writes only the report file, never the database
     try:
         engine = _engine(ws, args)
         text = build(engine)
@@ -272,4 +355,4 @@ def cmd_report(args, config, root) -> int:
         ws.close()
 
 
-__all__ = ["cmd_transcript", "cmd_learn", "cmd_knowledge", "cmd_comprehension", "cmd_report"]
+__all__ = ["cmd_transcript", "cmd_learn", "cmd_knowledge", "cmd_comprehension", "cmd_adjudicate", "cmd_report"]

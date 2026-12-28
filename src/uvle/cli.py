@@ -188,7 +188,11 @@ def _add_v03_commands(commands) -> None:
                        ("run", "Run the learning passes for one episode (supervised; needs --yes)"),
                        ("resume", "Continue from the last valid checkpoint (supervised; needs --yes)")):
         p = ep(lesub.add_parser(name, help=text))
-        p.add_argument("--domain", help="Domain label for records (default from domain.active; 'general')")
+        p.add_argument("--domain", help="Domain label for records (default: the episode's recorded domain, else "
+                                        "domain.active, else 'general')")
+        p.add_argument("--change-domain", action="store_true",
+                       help="Allow a --domain that differs from the episode's recorded domain (transcript-dependent "
+                            "stages become stale and are relearned)")
         if name == "coverage":
             p.add_argument("--all", action="store_true", help="List inspected frames too")
         if name in ("run", "resume"):
@@ -213,10 +217,24 @@ def _add_v03_commands(commands) -> None:
     cosub = co.add_subparsers(dest="comprehension_command", required=True)
     cc = ep(cosub.add_parser("cases", help="Show the generated cases and answer keys (no AI)"))
     cc.add_argument("--domain")
+    cr = ep(cosub.add_parser("regrade", help="Re-grade the stored answers with the current grader into a separate "
+                                             "score set (no AI)"))
+    cr.add_argument("--domain")
     ct = ep(cosub.add_parser("test", help="Answer and grade the cases (1 supervised call; needs --yes)"))
     ct.add_argument("--yes", action="store_true")
     ct.add_argument("--max-calls", type=int, default=2)
     ct.add_argument("--domain")
+
+    ad = commands.add_parser("adjudicate", help="Human adjudication score set (separate from original results; "
+                                                "ADR-027)")
+    adsub = ad.add_subparsers(dest="adjudicate_command", required=True)
+    ar = ep(adsub.add_parser("record", help="Record the user's decisions from a reviewed decision file (needs --yes)"))
+    ar.add_argument("--file", required=True, help="Decision file (JSON) written for the reviewed package")
+    ar.add_argument("--yes", action="store_true", help="Confirm these are the user's own decisions")
+    ep(adsub.add_parser("list", help="Show recorded human decisions (read-only)"))
+    adg = ep(adsub.add_parser("digest", help="Hash of a subject as stored now, for a decision file (read-only)"))
+    adg.add_argument("--kind", required=True, choices=("comprehension_case", "knowledge_record", "coverage_item"))
+    adg.add_argument("--subject", required=True)
 
     rp = commands.add_parser("report", help="Reports")
     rpsub = rp.add_subparsers(dest="report_command", required=True)
@@ -237,7 +255,7 @@ def _dispatch_v02(args: argparse.Namespace, root: Path) -> int:
     from .workspace import WorkspaceError
     from . import commands_v03 as c3
     handlers = {"transcript": c3.cmd_transcript, "learn": c3.cmd_learn, "knowledge": c3.cmd_knowledge,
-                "comprehension": c3.cmd_comprehension, "report": c3.cmd_report, "workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
+                "comprehension": c3.cmd_comprehension, "report": c3.cmd_report, "adjudicate": c3.cmd_adjudicate, "workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
                 "preprocess": c.cmd_preprocess, "resume": c.cmd_resume, "status": c.cmd_status,
                 "inspect": c.cmd_inspect, "evidence": c.cmd_evidence, "cache": c.cmd_cache, "pilot": c.cmd_pilot,
                 "selftest": c.cmd_selftest}

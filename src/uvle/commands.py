@@ -28,8 +28,9 @@ def _out(data: Any, as_json: bool, text: str | None = None) -> None:
         print(text)
 
 
-def _open(args: argparse.Namespace, config: LoadedConfig, root: Path) -> Workspace:
-    return Workspace.open(args.workspace, config, root)
+def _open(args: argparse.Namespace, config: LoadedConfig, root: Path, *, view: bool = False) -> Workspace:
+    """``view=True`` for status and inspection commands: logically read-only (ADR-025)."""
+    return Workspace.open(args.workspace, config, root, view=view)
 
 
 def _episode(ws: Workspace, value: str | None) -> str:
@@ -76,7 +77,7 @@ def cmd_import(args, config, root) -> int:
 
 
 def cmd_episodes(args, config, root) -> int:
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=True)
     try:
         rows = episode_status(ws)
     finally:
@@ -135,7 +136,7 @@ def cmd_resume(args, config, root) -> int:
 
 
 def cmd_status(args, config, root) -> int:
-    ws = _open(args, config, root)
+    ws = _open(args, config, root, view=True)
     try:
         episodes = episode_status(ws)
         runs = [dict(r) for r in ws.store.query("SELECT id, command, status, started_at, finished_at FROM runs "

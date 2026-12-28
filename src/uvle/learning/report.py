@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from ..transcript import revisions as rv
+from . import adjudication
 from .engine import LearningEngine
 from .legacy import reassess_pilot_findings
 
@@ -108,6 +109,17 @@ def build(engine: LearningEngine) -> str:
             notes = "; ".join(v.get("reasons", []) + v.get("flags", []))
             out.append(f"| `{r['id']}` | {r['kind']} | {r['claim_class']} | {_md(r['statement'], 220)} | "
                        f"{', '.join(e[-9:] for e in ev[:6])}{'…' if len(ev) > 6 else ''} | {_md(notes, 200)} |")
+    human_k = adjudication.latest(store, ep, "knowledge_record")
+    if human_k:
+        out += ["", f"### Human dispositions ({len(human_k)}; separate from validation, ADR-027)", "",
+                "| ID | Validation status | Human decision | Authoritative / executable | Recorded dimensions |",
+                "|---|---|---|---|---|"]
+        for kid, h in sorted(human_k.items()):
+            facts = h["deterministic"]
+            use = ("excluded" if facts.get("excluded_from_authoritative") else "kept") + " / " + \
+                  ("eligible" if facts.get("executable_parameter_eligible") else "not eligible")
+            out.append(f"| `{kid}` | {facts.get('validation_status')} | {h['decision']} | {use} | "
+                       f"{_md(json.dumps(h['dimensions'], ensure_ascii=False), 260)} |")
     findings = store.query("SELECT * FROM findings WHERE episode_id=? ORDER BY classification, id", (ep,))
     out += ["", "## 6. Findings (not knowledge)", ""]
     if findings:
@@ -130,6 +142,31 @@ def build(engine: LearningEngine) -> str:
             case, ans = json.loads(c["case_json"]), json.loads(c["answer_json"] or "null") or {}
             out.append(f"| {c['case_id'][-8:]} | {case['source']} | {c['outcome']} | {_md(case['question'], 200)} | "
                        f"{ans.get('verdict', '-')}: {_md(ans.get('answer', ''), 160)} |")
+        regrades = store.query("SELECT grader_version, outcome, COUNT(*) AS n FROM comprehension_regrades WHERE "
+                               "episode_id=? AND knowledge_fingerprint=? GROUP BY grader_version, outcome",
+                               (ep, comp[0]["knowledge_fingerprint"]))
+        by_version: dict[str, dict[str, int]] = {}
+        for r in regrades:
+            by_version.setdefault(r["grader_version"], {})[r["outcome"]] = r["n"]
+        for version, counts in sorted(by_version.items()):
+            out += ["", f"Re-grade with `{version}` (deterministic, no AI; the original outcomes above are unchanged): "
+                    + ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))]
+        hs = adjudication.comprehension_summary(store, ep, comp)
+        if hs["human_decisions"] or hs["stale_decisions"]:
+            out += ["", "Human adjudication (separate score set, ADR-027; the original and re-grade outcomes are "
+                    "unchanged):",
+                    f"* Original automatic passes: {hs['original_pass']} of {hs['cases']}.",
+                    f"* Human decisions: " + ", ".join(f"{k} {v}" for k, v in hs["human_decisions"].items()) + ".",
+                    f"* Semantically correct in the combined review: {hs['semantically_correct_combined']} of "
+                    f"{hs['cases']}.",
+                    f"* Citation deficiencies kept: {len(hs['citation_deficiencies'])} "
+                    f"({', '.join(c[-8:] for c in hs['citation_deficiencies']) or 'none'}).",
+                    f"* Verdict-classification mismatches kept: {len(hs['verdict_classification_mismatches'])} "
+                    f"({', '.join(c[-8:] for c in hs['verdict_classification_mismatches']) or 'none'}).",
+                    f"* Undecided: {len(hs['undecided'])}. Decisions for a changed answer (not counted): "
+                    f"{len(hs['stale_decisions'])}.",
+                    "* This is evidence of source comprehension only, not of trading competence, profitability or "
+                    "external validity."]
     else:
         out.append("Not run yet.")
     out += ["", "## 8. AI usage (this episode, all versions)", "",

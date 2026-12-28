@@ -69,15 +69,17 @@ can be omitted when the workspace has one episode. Every command below is covere
 
 | Command | Purpose |
 |---|---|
-| `uvle learn plan -w <ws> [-e] [--domain D] [--json]` · `uvle learn status …` | Stages (visual groups, synthesis per segment, comprehension), state incl. `stale`/`blocked`, coverage, calls still needed. No AI |
+| `uvle learn plan -w <ws> [-e] [--domain D] [--json]` · `uvle learn status …` | Stages (visual groups, synthesis per segment, comprehension), state incl. `stale`/`blocked`, coverage, calls still needed. Read-only: inspection commands never write to the workspace database (ADR-025). No AI |
 | `uvle learn coverage -w <ws> [-e] [--all] [--json]` | Per-frame importance (CRITICAL/SUPPORTING/CONTEXTUAL/REDUNDANT) and coverage status. No AI |
-| `uvle learn run -w <ws> [-e] [--domain D] [--max-calls N] [--only visual\|synthesis\|comprehension] --yes` | **Supervised** learning run for one episode. Budget = min(`--max-calls` (default 12), `ai.max_calls_per_run`). Transcript-dependent stages need a HUMAN_VERIFIED revision |
+| `uvle learn run -w <ws> [-e] [--domain D] [--max-calls N] [--only visual\|synthesis\|comprehension] --yes` | **Supervised** learning run for one episode. Budget = min(`--max-calls` (default 12), `ai.max_calls_per_run`). Transcript-dependent stages need a HUMAN_VERIFIED revision. The first run records the episode's domain; later commands use it when `--domain` is omitted, and a different `--domain` needs `--change-domain` (ADR-025) |
 | `uvle learn resume -w <ws> [-e] … --yes` | Continue from the last valid checkpoint (completed stages with matching fingerprints are reused) |
 | `uvle knowledge list -w <ws> [-e] [--kind K] [--status S] [--json]` | Knowledge records (`supported`, `flagged`, `rejected`, `needs_revalidation`, `superseded`) |
 | `uvle knowledge inspect -w <ws> KNW-…` | Full record with provenance, evidence, validation and status history |
-| `uvle knowledge validate -w <ws> [-e]` | Re-run deterministic validation on stored results. No AI |
+| `uvle knowledge validate -w <ws> [-e]` | Re-run deterministic validation on stored results; archives a superseded `validation.json`, refreshes coverage and re-keys the comprehension checkpoint only if its stored answer package is identical (ADR-025). No AI |
 | `uvle comprehension cases -w <ws> [-e] [--json]` | Synthetic cases and their answer keys. No AI |
 | `uvle comprehension test -w <ws> [-e] [--max-calls N] --yes` | Answer and grade the cases (1 supervised call) |
+| `uvle comprehension regrade -w <ws> [-e] [--json]` | Grade the stored answers again with the current grader into a separate score set; the original results are never changed. No AI |
+| `uvle adjudicate record -w <ws> [-e] --file F --yes` · `uvle adjudicate list …` · `uvle adjudicate digest … --kind K --subject S` | Record **your** decisions on comprehension answers, knowledge records and coverage resolutions as a separate, append-only human score set bound to the exact stored subject (ADR-027). `list` and `digest` are read-only. No AI |
 | `uvle report episode -w <ws> [-e]` | Write the private learning report to `workspaces/<ws>/reports/EPISODE_<n>_LEARNING_REPORT.md` |
 
 Typical V0.3 flow after correcting a subtitle yourself:

@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -383,6 +383,60 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX idx_visual_groups_episode ON visual_groups(episode_id, kind, seq);
     """,
+    5: """
+    CREATE TABLE episode_learning_settings (
+        episode_id TEXT PRIMARY KEY REFERENCES episodes(id) ON DELETE CASCADE,
+        domain TEXT NOT NULL,
+        origin TEXT NOT NULL,                      -- first_run | backfilled_from_knowledge | changed
+        detail_json TEXT NOT NULL DEFAULT '{}',    -- provenance (backfill evidence, previous domains)
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE comprehension_regrades (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        result_id INTEGER NOT NULL REFERENCES comprehension_results(id) ON DELETE CASCADE,
+        case_id TEXT NOT NULL,
+        grader_version TEXT NOT NULL,
+        original_outcome TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        knowledge_fingerprint TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',    -- semantic class, rule, evaluator and source provenance
+        created_at TEXT NOT NULL,
+        UNIQUE (result_id, grader_version)
+    );
+    CREATE TABLE coverage_resolutions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        evidence_id TEXT NOT NULL,                 -- the frame whose observation asked for a closer look
+        flagged_in TEXT NOT NULL,                  -- visual stage key that flagged it
+        request_id INTEGER NOT NULL,               -- reinspection_requests.id issued by that stage
+        resolved_by_json TEXT NOT NULL,            -- clearly described reinspection frames and their stages
+        rule_version TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        UNIQUE (episode_id, evidence_id, request_id, rule_version)
+    );
+    """,
+    6: """
+    CREATE TABLE human_adjudications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        adjudication_set TEXT NOT NULL,            -- one reviewed package, e.g. EP91-V03-final
+        subject_kind TEXT NOT NULL CHECK (subject_kind IN ('comprehension_case', 'knowledge_record', 'coverage_item')),
+        subject_id TEXT NOT NULL,
+        subject_ref TEXT,                          -- comprehension_results.id or coverage_resolutions.id judged
+        subject_sha256 TEXT NOT NULL,              -- hash of the exact stored answer / record / resolution judged
+        decision TEXT NOT NULL,
+        dimensions_json TEXT NOT NULL DEFAULT '{}',
+        findings_json TEXT NOT NULL DEFAULT '[]',
+        deterministic_json TEXT NOT NULL DEFAULT '{}',   -- facts computed by UVLE at recording time
+        note TEXT NOT NULL DEFAULT '',
+        provenance_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (adjudication_set, subject_kind, subject_id)
+    );
+    CREATE INDEX idx_human_adjudications_subject ON human_adjudications(subject_kind, subject_id);
+    """,
 }
 
 
@@ -403,6 +457,7 @@ class ProjectStore:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._depth = 0
+        self._views = 0
 
     # -- lifecycle -------------------------------------------------------
     @classmethod
@@ -417,13 +472,14 @@ class ProjectStore:
         return store
 
     @classmethod
-    def open(cls, path: Path) -> "ProjectStore":
+    def open(cls, path: Path, *, recover: bool = True) -> "ProjectStore":
         if not path.is_file():
             raise StoreError(f"no project database at {path}")
         store = cls(path)
         try:
             store.migrate()
-            store.recover_interrupted()
+            if recover:                         # views must not mark another process's running work
+                store.recover_interrupted()
         except BaseException:
             store.close()
             raise
@@ -449,6 +505,8 @@ class ProjectStore:
                     self.conn.execute(statement)
                 if version == 3:
                     self._backfill_revisions()
+                if version == 5:
+                    self._backfill_learning_domains()
                 self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
                                   (str(version),))
 
@@ -462,6 +520,20 @@ class ProjectStore:
                 self.conn.execute("UPDATE learning_stages SET status='interrupted', updated_at=? WHERE status='running'",
                                   (now(),))
         return cursor.rowcount
+
+    def _backfill_learning_domains(self) -> None:
+        """v5 migration step. The domain is recorded only where stored data states it unambiguously: every
+        knowledge record of the episode carries the same domain. Episodes without records, or with mixed domains,
+        stay unknown (no row); nothing is guessed from configuration (ADR-025)."""
+        stamp = now()
+        for row in self.conn.execute(
+                "SELECT episode_id, MIN(domain) AS domain, COUNT(*) AS n, COUNT(DISTINCT stage_key) AS stages "
+                "FROM knowledge_records GROUP BY episode_id HAVING COUNT(DISTINCT domain) = 1").fetchall():
+            detail = {"method": "all knowledge records of the episode carry this domain", "records": row["n"],
+                      "stages": row["stages"]}
+            self.conn.execute("INSERT INTO episode_learning_settings(episode_id, domain, origin, detail_json, "
+                              "updated_at) VALUES (?, ?, 'backfilled_from_knowledge', ?, ?)",
+                              (row["episode_id"], row["domain"], json.dumps(detail), stamp))
 
     def _backfill_revisions(self) -> None:
         """v3 migration step: register every existing subtitle file as a transcript revision (RAW, or REVISED
@@ -491,6 +563,31 @@ class ProjectStore:
             self.conn.execute("INSERT INTO transcript_review_events(revision_id, from_state, to_state, actor, note, "
                               "created_at) VALUES (?,?,?,?,?,?)",
                               (rev_id, None, state, "system", "registered by schema v3 migration", stamp))
+
+    @contextmanager
+    def view(self) -> Iterator[sqlite3.Connection]:
+        """A logically read-only scope (ADR-025): anything written inside it is rolled back on exit. Nested
+        ``transaction()`` calls neither begin nor commit while it is open."""
+        if self._depth == 0:
+            self.conn.execute("BEGIN")
+        else:
+            self.conn.execute("SAVEPOINT uvle_view")
+        self._depth += 1
+        self._views += 1
+        try:
+            yield self.conn
+        finally:
+            self._depth -= 1
+            self._views -= 1
+            if self._depth == 0:
+                self.conn.execute("ROLLBACK")
+            else:
+                self.conn.execute("ROLLBACK TO uvle_view")
+                self.conn.execute("RELEASE uvle_view")
+
+    @property
+    def in_view(self) -> bool:
+        return self._views > 0
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

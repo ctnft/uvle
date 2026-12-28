@@ -22,6 +22,40 @@ TRANSCRIPTION_WORDING = re.compile(r"(?i)speech[- ]recognition|\bASR\b|recogniti
                                    r"subtitle (?:reads|spells|says)")
 PRACTICAL_CLAIM = re.compile(r"(?i)profitab|guarantee|win[- ]rate|always wins?|validated (?:trading )?strateg|"
                              r"proven (?:strategy|edge)|risk[- ]free")
+# Practical-claim rule v2 (ADR-025). A match is exempt only when the sentence around it says that success is NOT
+# established; everything else, including hedged ("may be profitable"), partial ("not only profitable") and mixed
+# wording, stays flagged. Each exemption is bounded to the words around the term; there is no sentence-wide
+# "contains a negation" exemption.
+_FILLER = r"(?:\s+(?:a|an|the|be|been|being|is|are|was|were|any|ever|necessarily|itself|yet|always|by\s+itself))*"
+# negation / limitation directly before the term: "not guaranteed", "no win rate", "does not guarantee", "isn't risk-free"
+_NEGATION_BEFORE = re.compile(r"(?i)(?:\b(?:not|no|never|without|cannot|nothing|nor|tidak|bukan|tanpa|belum)|n't)"
+                              + _FILLER + r"\s+$")
+# uncertainty predicate directly after the term: "win rate is unknown", "profitability is not established"
+_UNCERTAIN_AFTER = re.compile(r"(?i)^\w*(?:\s+(?:is|are|was|were|remains?|has|have)(?:\s+been)?)?\s+"
+                              r"(?:not\s+(?:been\s+)?(?:established|stated|given|shown|known|measured|tested|proven|verified|"
+                              r"validated|demonstrated)|unknown|unverified|unproven|untested|unmeasured|unclear)\b")
+# warning imperative before the term, within a short clause: "never assume it is risk-free", "do not treat X as proven"
+_WARNING_BEFORE = re.compile(r"(?i)\b(?:do\s+not|don't|never|jangan)\s+(?:assume|treat|consider|expect|rely\s+on|"
+                             r"present|call|anggap)\b[^.;:!?]{0,40}$")
+RULES_VERSION = "learn-validate-v2"            # v2: practical-claim rule with bounded exemptions
+
+
+def practical_claim_exemption(text: str, start: int, end: int) -> str:
+    """Why the practical-success term at ``text[start:end]`` is not a claim, or '' when it is one."""
+    before, after = text[max(0, start - 60):start], text[end:end + 60]
+    if _NEGATION_BEFORE.search(before):
+        return "negation"
+    if _UNCERTAIN_AFTER.search(after):
+        return "uncertainty"
+    if _WARNING_BEFORE.search(before):
+        return "warning"
+    return ""
+
+
+def practical_claim_terms(text: str) -> list[str]:
+    """Practical-success terms in ``text`` that are asserted rather than negated, doubted or warned against."""
+    return [m.group(0) for m in PRACTICAL_CLAIM.finditer(text)
+            if not practical_claim_exemption(text, m.start(), m.end())]
 TIME_TOLERANCE_S = 2.0
 
 
@@ -228,7 +262,7 @@ def validate_record(rec: dict, pkg: dict, local_ids: set[str]) -> tuple[str, lis
         flags.append(f"depends_on refers to unknown records {missing_deps}")
     if rec.get("scope") == "reusable_principle" and not rec.get("generalization_note"):
         flags.append("generalised beyond this episode without a generalization_note (inference label)")
-    if PRACTICAL_CLAIM.search(statement + " " + rec.get("explanation", "")):
+    if practical_claim_terms(statement + " " + rec.get("explanation", "")):
         flags.append("mentions practical success or validation: source-grounded knowledge is never a validated "
                      "strategy (practical_validation = not_validated)")
     status = "rejected" if reasons else ("flagged" if flags else "supported")
@@ -292,5 +326,6 @@ def validate_synthesis(output: dict, pkg: dict, episode_short: str) -> dict[str,
     counts: dict[str, int] = {}
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-    return {"records": results, "findings": findings, "probes": probes, "counts": counts,
+    return {"rules_version": RULES_VERSION, "records": results, "findings": findings, "probes": probes,
+            "counts": counts,
             "lesson_context_unknown_ids": ctx_unknown, "embedded_instructions": output.get("embedded_instructions", [])}

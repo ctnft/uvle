@@ -66,16 +66,26 @@ class Workspace:
         return cls(root, store, config)
 
     @classmethod
-    def open(cls, name: str, config: LoadedConfig, project_root: Path) -> "Workspace":
+    def open(cls, name: str, config: LoadedConfig, project_root: Path, *, view: bool = False) -> "Workspace":
+        """``view=True`` opens for a status or inspection command (ADR-025): no crash recovery of running work,
+        and everything written while it is open is rolled back on close. Schema migration still applies."""
         try:
             root = safe_join(workspaces_root(config, project_root), name)
         except PathIsolationError as exc:
             raise WorkspaceError(str(exc)) from exc
         if not (root / "workspace.json").is_file():
             raise WorkspaceError(f"no workspace named '{name}' (expected {root / 'workspace.json'})")
-        return cls(root, ProjectStore.open(root / "project.sqlite3"), config)
+        ws = cls(root, ProjectStore.open(root / "project.sqlite3", recover=not view), config)
+        if view:
+            ws._view = ws.store.view()
+            ws._view.__enter__()
+        return ws
 
     def close(self) -> None:
+        view = getattr(self, "_view", None)
+        if view is not None:
+            self._view = None
+            view.__exit__(None, None, None)
         self.store.close()
 
     # -- paths -----------------------------------------------------------

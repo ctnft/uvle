@@ -21,10 +21,12 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import __version__
 from ..ai.pilot import escape_for_prompt
 from ..ai.runner import BudgetExceeded, CallResult, ClaudeCodeRunner
 from ..orchestration.pipeline import Pipeline
@@ -67,12 +69,23 @@ def _task_dir_name(episode_id: str, key: str, fp: str) -> str:
 
 class LearningEngine:
     def __init__(self, ws: Workspace, episode_id: str, *, domain: str | None = None,
-                 log: Callable[[str], None] = lambda _m: None):
+                 allow_domain_change: bool = False, log: Callable[[str], None] = lambda _m: None):
         self.ws, self.store, self.episode_id, self.log = ws, ws.store, episode_id, log
         self.short = episode_id[4:]
-        active = ws.config.get("domain", "active")
-        self.domain = domain or ("general" if active == "none" else active)
         self.cfg = ws.config
+        self._proposed_plans: set[str] = set()
+        # The domain an episode is learned under is persisted (ADR-025): omitting --domain uses it, and a
+        # different explicit domain is refused unless the caller deliberately changes it.
+        active = ws.config.get("domain", "active")
+        stored = self.store.one("SELECT domain, origin FROM episode_learning_settings WHERE episode_id=?",
+                                (episode_id,))
+        self.stored_domain = stored["domain"] if stored is not None else None
+        if domain and self.stored_domain is not None and domain != self.stored_domain and not allow_domain_change:
+            raise LearningBlocked(f"this episode is learned under domain '{self.stored_domain}'; omit --domain, or "
+                                  f"pass --change-domain to relearn its transcript-dependent stages under '{domain}'")
+        self.domain = domain or self.stored_domain or ("general" if active == "none" else active)
+        self.domain_origin = (stored["origin"] if stored is not None and self.domain == self.stored_domain
+                              else "argument" if domain else "configuration")
         self.reload()
 
     # -- evidence state ------------------------------------------------------------------------------
@@ -88,7 +101,22 @@ class LearningEngine:
         except (OSError, ValueError, KeyError):
             grid = None
         self.importance = coverage.classify(self.manifest["frames"], grid, self.cfg.get("visual", "dedup_cell_threshold"))
+        self.analysis_fps = grid.fps if grid is not None else self.cfg.get("visual", "analysis_fps")
         self.revision = rv.current_revision(self.store, self.episode_id)
+
+    def _record_domain(self) -> None:
+        """Persist the domain at the start of a supervised run (first run, or a deliberate change)."""
+        if self.stored_domain == self.domain:
+            return
+        origin = "first_run" if self.stored_domain is None else "changed"
+        detail = {} if self.stored_domain is None else {"previous": self.stored_domain}
+        with self.store.transaction():
+            self.store.conn.execute(
+                "INSERT INTO episode_learning_settings(episode_id, domain, origin, detail_json, updated_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET domain=excluded.domain, "
+                "origin=excluded.origin, detail_json=excluded.detail_json, updated_at=excluded.updated_at",
+                (self.episode_id, self.domain, origin, json.dumps(detail), now()))
+        self.stored_domain, self.domain_origin = self.domain, origin
 
     def transcript_ready(self) -> tuple[bool, str]:
         rev = self.revision
@@ -160,7 +188,7 @@ class LearningEngine:
             elif row["config_fingerprint"] != cfg_fp:
                 reason = "learning plan revision: grouping configuration or algorithm changed"
             else:
-                return dict(row)
+                return self._plan_row(row["id"])
         last = self.store.one("SELECT MAX(revision) FROM learning_plans WHERE episode_id=?", (self.episode_id,))[0]
         return self._create_plan((last or 0) + 1, reason, cfg, cfg_fp, row)
 
@@ -193,7 +221,24 @@ class LearningEngine:
                 self._insert_recovered_group(plan_id, r)
             for key, n, ids in planned:
                 self._insert_group(plan_id, key, "base", n, ids, "planned")
-        return dict(self.store.one("SELECT * FROM learning_plans WHERE id=?", (plan_id,)))
+        if self.store.in_view:                        # created inside a view: shown, then rolled back
+            self._proposed_plans.add(plan_id)
+        return self._plan_row(plan_id)
+
+    def _plan_row(self, plan_id: str) -> dict:
+        plan = dict(self.store.one("SELECT * FROM learning_plans WHERE id=?", (plan_id,)))
+        plan["_proposed"] = plan_id in self._proposed_plans
+        return plan
+
+    @contextmanager
+    def _view(self):
+        """Logically read-only scope (ADR-025): writes are rolled back; plans proposed inside it are forgotten."""
+        try:
+            with self.store.view():
+                yield
+        finally:
+            if not self.store.in_view:
+                self._proposed_plans.clear()
 
     def _insert_group(self, plan_id: str, key: str, kind: str, seq: int, ids: list[str], origin: str,
                       detail: dict | None = None) -> None:
@@ -364,6 +409,10 @@ class LearningEngine:
         return {s.key for s in self.visual_stages() if s.status == "complete"}
 
     def plan(self) -> list[Stage]:
+        with self._view():                            # logically read-only (ADR-025)
+            return self._plan()
+
+    def _plan(self) -> list[Stage]:
         stages = self.visual_stages()
         ready, why = self.transcript_ready()
         for seg in self.manifest["segments"]:
@@ -584,9 +633,16 @@ class LearningEngine:
     def _prepare_group(self, st: Stage) -> None:
         """Register a follow-up group before its first call; a re-run clears the previous completion (kept in
         the group's history) so a failed attempt can never leave the group marked complete."""
-        plan_id = st.payload.get("plan_id") or self.active_plan()["id"]
+        # A stage may come from a view (plan(), status()), where a newly proposed plan was rolled back. Executing it
+        # records the active plan first; its membership must be the one the stage was planned with (ADR-024/025).
+        plan_id = self.active_plan()["id"]
+        if st.payload.get("plan_id") not in (None, plan_id):
+            raise LearningBlocked(f"{st.key} was planned under {st.payload['plan_id']}, but the active plan is "
+                                  f"{plan_id}: plan again")
         with self.store.transaction():
             g = self.store.one("SELECT * FROM visual_groups WHERE plan_id=? AND stage_key=?", (plan_id, st.key))
+            if g is not None and json.loads(g["frame_ids_json"]) != st.payload["frame_ids"]:
+                raise LearningBlocked(f"{st.key}: recorded group membership differs from the planned stage: plan again")
             if g is None:
                 seq = self.store.one("SELECT COALESCE(MAX(seq), 0) + 1 FROM visual_groups WHERE plan_id=? AND "
                                      "kind='followup'", (plan_id,))[0]
@@ -689,7 +745,9 @@ class LearningEngine:
                     "validation_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json, "
                     "validation_status=excluded.validation_status, validation_json=excluded.validation_json, "
-                    "updated_at=excluded.updated_at",
+                    "updated_at=excluded.updated_at WHERE (knowledge_records.record_json, "
+                    "knowledge_records.validation_status, knowledge_records.validation_json) IS NOT "
+                    "(excluded.record_json, excluded.validation_status, excluded.validation_json)",
                     (kid, self.episode_id, rec["kind"], domain, rec["claim_class"], rec["statement"],
                      self.episode["sha256"], rev.id, key, json.dumps(full, ensure_ascii=False), status,
                      json.dumps(v, ensure_ascii=False), stamp, stamp))
@@ -737,7 +795,12 @@ class LearningEngine:
             output = json.loads((task_dir / "result.json").read_text(encoding="utf-8"))
             index = json.loads((task_dir / "index.json").read_text(encoding="utf-8"))
             validation = validate_synthesis(output, index, self.short)
-            (task_dir / "validation.json").write_text(json.dumps(validation, ensure_ascii=False, indent=1), "utf-8")
+            text = json.dumps(validation, ensure_ascii=False, indent=1)
+            target = task_dir / "validation.json"
+            if target.is_file() and target.read_text(encoding="utf-8") != text:   # keep the audit trail
+                stamp = now().replace(":", "").replace(".", "").replace("+", "Z")
+                shutil.copyfile(target, task_dir / f"validation.superseded-{stamp}.json")
+            target.write_text(text, encoding="utf-8")
             # Keep the domain the records were learned under: revalidating must not rewrite it (and thereby
             # invalidate comprehension) just because the command was run without --domain.
             stored = self.store.one("SELECT domain FROM knowledge_records WHERE episode_id=? AND stage_key=? AND "
@@ -747,7 +810,73 @@ class LearningEngine:
                                    domain=stored["domain"] if stored else None)
             for k, v in validation["counts"].items():
                 counts[k] = counts.get(k, 0) + v
+        self.last_rekey = self.rekey_comprehension()
+        self.coverage_report(persist=True)
         return counts
+
+    def rekey_comprehension(self) -> dict | None:
+        """Move a complete comprehension checkpoint to the current fingerprint only when its stored answer package
+        is identical to the package that would be sent now, under the same prompt and schema (verified, ADR-025).
+        Otherwise it stays stale and needs a supervised call."""
+        row = self.store.one("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key='comprehension'",
+                             (self.episode_id,))
+        if row is None or row["status"] != "complete" or not row["result_path"] or not self.transcript_ready()[0]:
+            return None
+        fp = self._comprehension_fp()[0]
+        if row["fingerprint"] == fp:
+            return None
+        stored_path = self.ws.resolve(row["result_path"]).parent / "package.json"
+        stored = json.loads(stored_path.read_text(encoding="utf-8")) if stored_path.is_file() else None
+        task = self.store.one("SELECT prompt_version, schema_version FROM ai_tasks WHERE id=?", (row["task_id"],))
+        checks = {"package_identical": stored == self._answers_package()[0],
+                  "prompt_matches": task is not None and task["prompt_version"] == ANSWERS_PROMPT_VERSION,
+                  "schema_matches": task is not None and task["schema_version"] == fingerprint(ANSWERS_SCHEMA)[:12]}
+        if not all(checks.values()):
+            return {"rekeyed": False, "checks": checks}
+        detail = json.loads(row["detail_json"])
+        detail.setdefault("rekeyed", []).append({"from": row["fingerprint"], "to": fp, "at": now(), "checks": checks,
+                                                 "reason": "stored answer package identical to the current package"})
+        with self.store.transaction():
+            self.store.conn.execute("UPDATE learning_stages SET fingerprint=?, detail_json=?, updated_at=? WHERE "
+                                    "episode_id=? AND stage_key='comprehension'",
+                                    (fp, json.dumps(detail, ensure_ascii=False), now(), self.episode_id))
+        return {"rekeyed": True, "checks": checks}
+
+    def regrade_comprehension(self) -> dict:
+        """Grade the stored answers of the latest comprehension run again with the current grader (no AI). The
+        re-grade is a separate score set: ``comprehension_results`` is never modified (ADR-025)."""
+        latest = self.store.one("SELECT knowledge_fingerprint FROM comprehension_results WHERE episode_id=? ORDER BY "
+                                "id DESC LIMIT 1", (self.episode_id,))
+        if latest is None:
+            raise LearningBlocked("no stored comprehension answers to re-grade")
+        rows = self.store.query("SELECT * FROM comprehension_results WHERE episode_id=? AND knowledge_fingerprint=? "
+                                "ORDER BY id", (self.episode_id, latest[0]))
+        cases = [json.loads(r["case_json"]) for r in rows]
+        answers = [a for a in (json.loads(r["answer_json"] or "null") for r in rows) if a]
+        graded = comprehension.grade(cases, answers, {k["id"] for k in self.active_knowledge()})
+        inserted, stamp = 0, now()
+        with self.store.transaction():
+            for row, res in zip(rows, graded["results"]):
+                cur = self.store.conn.execute(
+                    "INSERT OR IGNORE INTO comprehension_regrades(episode_id, result_id, case_id, grader_version, "
+                    "original_outcome, outcome, knowledge_fingerprint, detail_json, created_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (self.episode_id, row["id"], row["case_id"], graded["grader_version"], row["outcome"],
+                     res["outcome"], latest[0], json.dumps({
+                         "semantic": res["semantic"], "candidate": res["candidate"], "rule": res["rule"],
+                         "evaluator": {"grader_version": graded["grader_version"], "module": comprehension.__name__,
+                                       "uvle_version": __version__, "ai_calls": 0},
+                         "source": {"comprehension_result_id": row["id"], "original_created_at": row["created_at"],
+                                    "case_sha256": fingerprint(json.loads(row["case_json"])),
+                                    "answer_sha256": fingerprint(json.loads(row["answer_json"] or "null"))}},
+                         ensure_ascii=False), stamp))
+                inserted += cur.rowcount
+        changed = [{"case_id": r["case_id"], "original": r["outcome"], "regraded": res["outcome"],
+                    "semantic": res["semantic"], "candidate": res["candidate"]}
+                   for r, res in zip(rows, graded["results"]) if r["outcome"] != res["outcome"]]
+        return {"grader_version": graded["grader_version"], "inserted": inserted, "counts": graded["counts"],
+                "original_counts": {o: sum(1 for r in rows if r["outcome"] == o) for o in {r["outcome"] for r in rows}},
+                "changed": changed}
 
     # -- comprehension --------------------------------------------------------------------------------------
     def active_knowledge(self) -> list[dict]:
@@ -784,18 +913,11 @@ class LearningEngine:
         return comprehension.build_cases(knowledge, probes, local_map, self.short,
                                          self.cfg.get("learning", "max_comprehension_cases"))
 
-    def _comprehension_fp(self) -> tuple[str, list[dict], list[dict]]:
+    def _answers_package(self) -> tuple[dict, list[dict], list[dict]]:
+        """The exact package the answering call sees: knowledge content and questions, never the answer key and
+        never validation status."""
         knowledge = self.active_knowledge()
         cases = self.cases()
-        fp = fingerprint({"prompt": ANSWERS_PROMPT_VERSION, "schema": fingerprint(ANSWERS_SCHEMA),
-                          "knowledge": [(k["id"], fingerprint(k["record"])) for k in knowledge],
-                          "cases": [(c["case_id"], c["question"]) for c in cases]})
-        return fp, knowledge, cases
-
-    def run_comprehension(self, runner: ClaudeCodeRunner, run_id: int) -> str:
-        fp, knowledge, cases = self._comprehension_fp()
-        if not knowledge:
-            raise LearningBlocked("no supported knowledge records for the current transcript revision")
         kb = [{"id": k["id"], "kind": k["kind"], "statement": k["record"]["statement"],
                "explanation": k["record"].get("explanation", ""),
                **{f: k["record"][f] for f in ("condition", "consequence", "term") if k["record"].get(f)},
@@ -805,6 +927,20 @@ class LearningEngine:
                "uncertainty": k["record"].get("uncertainty", "")} for k in knowledge]
         package = {"episode": self._episode_block(), "knowledge_records": kb,
                    "cases": [{"case_id": c["case_id"], "question": c["question"]} for c in cases]}
+        return package, knowledge, cases
+
+    def _comprehension_fp(self) -> tuple[str, list[dict], list[dict]]:
+        # ADR-025: the checkpoint covers what the model saw (prompt, schema, package). A validation-status change
+        # that leaves the package identical does not invalidate the answers; grading is re-run separately.
+        package, knowledge, cases = self._answers_package()
+        fp = fingerprint({"prompt": ANSWERS_PROMPT_VERSION, "schema": fingerprint(ANSWERS_SCHEMA), "package": package})
+        return fp, knowledge, cases
+
+    def run_comprehension(self, runner: ClaudeCodeRunner, run_id: int) -> str:
+        fp, knowledge, cases = self._comprehension_fp()
+        if not knowledge:
+            raise LearningBlocked("no supported knowledge records for the current transcript revision")
+        package = self._answers_package()[0]
         task_id, task_dir, prompt = self._write_task("comprehension", fp, package, [], prompts.ANSWERS,
                                                      "Answer every case.")
         # The answer key is written only after the call: the model's working directory must never hold it.
@@ -829,12 +965,23 @@ class LearningEngine:
                      json.dumps(answers.get(case["case_id"]), ensure_ascii=False), res["outcome"], fp, stamp))
         self._set_stage("comprehension", "comprehension", "complete", fp, True,
                         result_path=self.ws.relative(task_dir / "result.json"),
-                        detail={"counts": graded["counts"], "cases": len(cases), "auto_graded": graded["auto_graded"],
+                        detail={"grader_version": graded["grader_version"], "counts": graded["counts"],
+                                "cases": len(cases), "auto_graded": graded["auto_graded"],
                                 "auto_passed": graded["auto_passed"], "files_read": call.files_read})
         return "complete"
 
     # -- coverage ------------------------------------------------------------------------------------------
-    def coverage_report(self) -> dict:
+    def coverage_report(self, persist: bool = False) -> dict:
+        """Coverage of the current evidence, computed in a read-only scope. Persisted to ``evidence_coverage`` (and
+        resolution history to ``coverage_resolutions``) only when a writing operation asks for it: a learning run or
+        revalidation (ADR-025)."""
+        with self._view():
+            report = self._coverage()
+        if persist:
+            coverage.persist(self.store, self.episode_id, report)
+        return report
+
+    def _coverage(self) -> dict:
         stages = []
         valid = self.valid_visual_keys()
         for row in self.store.query("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key LIKE 'visual:%' "
@@ -846,15 +993,58 @@ class LearningEngine:
             stages.append({"stage_key": row["stage_key"], "supplied": detail.get("supplied", {}),
                            "files_read": detail.get("files_read"), "frames_viewed": detail.get("frames_viewed", []),
                            "accepted": validation.get("accepted", [])})
-        knowledge = []
-        for r in self.store.query("SELECT id, validation_status FROM knowledge_records WHERE episode_id=? AND "
-                                  "transcript_revision_id=?", (self.episode_id, self.revision.id if self.revision else -1)):
-            ev = [e["evidence_id"] for e in self.store.query("SELECT evidence_id FROM knowledge_evidence WHERE "
-                                                             "knowledge_id=?", (r["id"],))]
-            knowledge.append({"id": r["id"], "evidence_ids": ev, "status": r["validation_status"]})
-        report = coverage.compute(self.importance, stages, knowledge, self.cfg.get("learning", "min_observation_chars"))
-        coverage.persist(self.store, self.episode_id, report)
+        knowledge: dict[str, dict] = {}
+        for r in self.store.query("SELECT k.id, k.validation_status, e.evidence_id FROM knowledge_records k LEFT JOIN "
+                                  "knowledge_evidence e ON e.knowledge_id = k.id WHERE k.episode_id=? AND "
+                                  "k.transcript_revision_id=? ORDER BY k.id, e.evidence_id",
+                                  (self.episode_id, self.revision.id if self.revision else -1)):
+            k = knowledge.setdefault(r["id"], {"id": r["id"], "evidence_ids": [], "status": r["validation_status"]})
+            if r["evidence_id"] is not None:
+                k["evidence_ids"].append(r["evidence_id"])
+        report = coverage.compute(self.importance, stages, list(knowledge.values()),
+                                  self.cfg.get("learning", "min_observation_chars"),
+                                  reinspections=self._reinspection_links(valid),
+                                  frame_ms={fid: f["ms"] for fid, f in self.frames.items()},
+                                  resolution_ms=1000.0 / self.analysis_fps)
         return report
+
+    def _reinspection_links(self, valid: set[str]) -> list[dict]:
+        """Executed reinspection requests issued by valid visual stages, with their windows and result frames."""
+        by_task = {r["task_id"]: r for r in self.store.query(
+            "SELECT stage_key, task_id, detail_json FROM learning_stages WHERE episode_id=? AND stage_key LIKE "
+            "'visual:%' AND task_id IS NOT NULL", (self.episode_id,))}
+        links = []
+        for req in self.store.query("SELECT id, requested_by, request_json, result_json FROM reinspection_requests "
+                                    "WHERE episode_id=? AND status='complete' ORDER BY id", (self.episode_id,)):
+            stage = by_task.get(req["requested_by"].removeprefix("ai:"))
+            if stage is None or stage["stage_key"] not in valid:
+                continue
+            spec, result = json.loads(req["request_json"]), json.loads(req["result_json"] or "{}")
+            frames = [f for f in result.get("frames", []) if isinstance(f, dict) and f.get("id")]
+            points = [f["ms"] for f in frames if isinstance(f.get("ms"), int)]
+            for k in ("start", "end", "at"):
+                if isinstance(spec.get(k), (int, float)):
+                    points.append(int(round(spec[k] * 1000)))
+            if not points:
+                continue
+            asked = json.loads(stage["detail_json"]).get("reinspection_requests", [])
+            reason = next((a.get("reason", "") for a in asked
+                           if all(a.get(k) == spec.get(k) for k in ("kind", "start", "end", "at"))), "")
+            links.append({"request_id": req["id"], "stage_key": stage["stage_key"], "start_ms": min(points),
+                          "end_ms": max(points), "frames": [f["id"] for f in frames], "reason": reason})
+        return links
+
+    def coverage_record_state(self, report: dict) -> dict:
+        """Compare computed coverage with the persisted ``evidence_coverage`` rows without changing them: current,
+        stale (statuses differ) or missing. Views report this; only writing operations refresh the record."""
+        stored = {r["evidence_id"]: r["status"] for r in self.store.query(
+            "SELECT evidence_id, status FROM evidence_coverage WHERE episode_id=?", (self.episode_id,))}
+        if not stored:
+            return {"state": "missing", "differing": len(report["entries"])}
+        computed = {fid: e["status"] for fid, e in report["entries"].items()}
+        differing = sorted(f for f in set(stored) | set(computed) if stored.get(f) != computed.get(f))
+        return {"state": "stale" if differing else "current", "differing": len(differing),
+                "examples": differing[:5]}
 
     # -- follow-ups ----------------------------------------------------------------------------------------
     def execute_reinspection(self, limit: int = 10) -> list[str]:
@@ -942,13 +1132,14 @@ class LearningEngine:
             return True
 
         try:
+            self._record_domain()
             if only in (None, "visual"):
                 for st in self.visual_stages():
                     if not execute(st):
                         return summary
                 followups_used = 0
                 new_frames = self.execute_reinspection()
-                report = self.coverage_report()
+                report = self.coverage_report(persist=True)
                 for st in self.plan_followups(report, new_frames):
                     if followups_used >= self.cfg.get("learning", "max_followup_calls"):
                         summary["messages"].append("follow-up budget reached; critical gaps remain")
@@ -989,6 +1180,7 @@ class LearningEngine:
             summary["messages"].append(str(exc))
         finally:
             summary["calls"] = runner.calls_in_run(run_id)
+        self.coverage_report(persist=True)
         state = self.status()
         summary["learning_complete"] = state["learning_complete"]
         summary["incomplete_because"] = state["incomplete_because"]
@@ -997,8 +1189,12 @@ class LearningEngine:
         return summary
 
     def status(self) -> dict:
-        stages = self.plan()
-        report = self.coverage_report()
+        with self._view():                            # logically read-only (ADR-025)
+            return self._status()
+
+    def _status(self) -> dict:
+        stages = self._plan()
+        report = self._coverage()
         reasons = []
         for st in stages:
             if st.status != "complete":
@@ -1009,9 +1205,19 @@ class LearningEngine:
             "SELECT validation_status, COUNT(*) AS n FROM knowledge_records WHERE episode_id=? GROUP BY validation_status",
             (self.episode_id,))}
         plan = self.active_plan()
-        return {"episode": self.episode_id, "domain": self.domain,
+        notices = []
+        if self.stored_domain is None:
+            notices.append(f"domain not recorded yet: the next supervised run records '{self.domain}' "
+                           f"({self.domain_origin})")
+        record = self.coverage_record_state(report)
+        if record["state"] != "current":
+            notices.append(f"persisted coverage record is {record['state']} ({record['differing']} frame(s) differ); "
+                           f"views do not refresh it: `uvle knowledge validate` or the next run does")
+        return {"notices": notices, "episode": self.episode_id, "domain": self.domain, "domain_origin": self.domain_origin,
+                "domain_recorded": self.stored_domain is not None,
+                "coverage_record": record,
                 "plan": {"id": plan["id"], "revision": plan["revision"], "origin": plan["origin"],
-                         "created_at": plan["created_at"]},
+                         "created_at": plan["created_at"], "recorded": not plan.get("_proposed", False)},
                 "transcript": {"revision": self.revision.revision if self.revision else None,
                                "review_state": self.revision.review_state if self.revision else None},
                 "stages": [{"key": s.key, "kind": s.kind, "passes": s.passes, "status": s.status, "note": s.note,
