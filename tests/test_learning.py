@@ -26,7 +26,7 @@ from uvle.visual.reinspect import Reinspector, RequestError
 
 CUES = [(0.5, 2.5, "Ini grafik awal."),
         (3.0, 5.0, "Nilai Q sekitar 40 sampai 65% dari jarak awal."),
-        (5.5, 8.0, "Kalau candle tutup di bawah zona, pola batal."),
+        (5.5, 8.0, "Kalau nilai turun di bawah batas, contoh dibatalkan."),
         (8.5, 11.5, "Bagian baru dimulai.")]
 RANGE = re.compile(r"is (-?\d+(?:\.\d+)?)%")
 

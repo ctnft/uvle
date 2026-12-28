@@ -6,7 +6,7 @@ import tests  # noqa: F401
 from uvle.transcript.subtitles import coverage_ratio, decode, format_ts, parse_file, parse_text, parse_timing
 
 SRT = ("1\n00:00:01,000 --> 00:00:03,500\nHarga naik ke <b>titik A</b>.\n\n"
-       "2\n00:00:03,000 --> 00:00:05,000\nOverlapping cue 88,6%\n\n"
+       "2\n00:00:03,000 --> 00:00:05,000\nOverlapping cue 12,5%\n\n"
        "3\n00:00:06,000 --> 00:00:07,000\n第三 — ٣ — третий 🦈\n")
 
 

@@ -51,7 +51,7 @@ class TextTests(unittest.TestCase):
         self.assertEqual(sanitize_text("a\u202eb\x07c\u200f"), "abc")
 
     def test_numbers_normalise_decimal_comma(self):
-        self.assertEqual(numbers_in("88,6 – 113% dari XA, lalu 161.8"), {"88.6", "113", "161.8"})
+        self.assertEqual(numbers_in("12,5 – 40% dari jarak, lalu 7.25"), {"12.5", "40", "7.25"})
 
 
 class RedactionTests(unittest.TestCase):

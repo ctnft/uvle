@@ -74,7 +74,7 @@ def lesson_spec(duration: float = 14.0) -> VideoSpec:
 
 
 def lesson_cues() -> list[tuple[float, float, str]]:
-    return [(0.5, 2.5, "Ini grafik awal."), (3.0, 5.0, "Lihat label kecil di titik B, 113%."),
+    return [(0.5, 2.5, "Ini grafik awal."), (3.0, 5.0, "Lihat label kecil di titik P, 42%."),
             (5.5, 8.0, "Candle berubah jadi hijau."), (8.5, 11.5, "Bagian baru dimulai.")]
 
 

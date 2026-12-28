@@ -12,7 +12,7 @@ page before any install request, and record the result in docs/DEPENDENCY_REPORT
 
 * Windows 11, Python 3.11–3.13, CPU-friendly (i7-13650HX, 20 GB RAM; the 6 GB GPU is optional).
 * Offline after installation; no cloud OCR.
-* Reliable digits, `%` and Indonesian decimal commas ("161,8"); small chart labels; Indonesian plus English text.
+* Reliable digits, `%` and Indonesian decimal commas ("12,5"); small chart labels; Indonesian plus English text.
 * Few dependencies, exact pins, licence compatible with private use; called via argv subprocess with a timeout
   (rule 8) or as a pinned library.
 * Optional. Output is **untrusted evidence**, never ground truth, and goes through the same prompt escaping as subtitles.
@@ -32,9 +32,9 @@ page before any install request, and record the result in docs/DEPENDENCY_REPORT
 ## Why nothing is recommended yet
 
 1. **No measured gain.** The V0.2 pilot found that the model read the burned-in captions and labels well at
-   original resolution (for example "113 – 161,8% DARI XA" at 40 s), and that the burned-in captions were more
+   original resolution (including small percentage labels with decimal commas), and that the burned-in captions were more
    accurate than the SRT. The open problems were *coverage* (frames not opened) and *legibility timing* (labels still
-   fading in at 38.66 s). V0.3 addresses both with verified file access, follow-ups and `legibility` reinspection.
+   fading in on the sampled frame). V0.3 addresses both with verified file access, follow-ups and `legibility` reinspection.
 2. **OCR would add an independent check, not truth.** Its main value is cross-checking visible numbers that the
    model reports, which V0.3 currently can only ground in the model's own observation.
 

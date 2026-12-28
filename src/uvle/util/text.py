@@ -23,7 +23,7 @@ _NUMBER = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(?:\s?%)?")
 
 
 def numbers_in(text: str) -> set[str]:
-    """Canonical numbers in text. Decimal comma and point are both accepted ("161,8" == "161.8")."""
+    """Canonical numbers in text. Decimal comma and point are both accepted ("12,5" == "12.5")."""
     found = set()
     for match in _NUMBER.finditer(text):
         raw = match.group(1)

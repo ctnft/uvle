@@ -24,8 +24,8 @@ Status: **proposal; awaiting approval.** It builds on V0.2 without redesigning i
 | Burned-in captions were more accurate than the SRT | **Optional local OCR** of caption and label regions. Needs dependency approval and the DEPENDENCY_REPORT process; candidates are evaluated, not installed. Until then, model-read on-screen text stays marked as model-read |
 | Attached ≠ viewed (26/38 and 18/25 frames opened) | Require `frames_viewed[]` in the output schema, and validate that every cited frame was viewed. Attach contact sheets (labelled grids of previews) plus a few originals, to cut tool turns |
 | `max_frames_per_task = 16` was too small for 60 s of a dense explainer | Size tasks by frame count (≤ 24) rather than a fixed 60 s; split segments when needed |
-| The model made pixel-ratio estimates (A→B ≈ 1.14 × XA) | Keep them as `inference` with explicit `derived_by: "pixel_estimate"`. They must never be promoted to source claims |
-| Faded labels (113–161.8% at 38.66 s) | Add "legibility" reinspection: when a change is still fading, also capture +0.5 s and +1 s |
+| The model made pixel-ratio estimates from a drawing | Keep them as `inference` with explicit `derived_by: "pixel_estimate"`. They must never be promoted to source claims |
+| Labels still fading in on the sampled frame | Add "legibility" reinspection: when a change is still fading, also capture +0.5 s and +1 s |
 | The follow-up loop worked (3/3 requests answered) | Keep one follow-up per segment, budgeted. Store follow-up answers linked to the original items |
 | Timestamps in prose triggered number warnings (fixed in V0.2) | Ask for a structured `time_s` instead of timestamps in statements |
 

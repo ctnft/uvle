@@ -184,10 +184,10 @@ class MigrationTests(unittest.TestCase):
 class LegacyFindingTests(unittest.TestCase):
     OLD = {"CUE-x-a-0002": {"cue_id": "CUE-x-a-0002", "seq": 2, "text": "Banyak pembaca mengira itu hanya kesalahn,"},
            "CUE-x-a-0010": {"cue_id": "CUE-x-a-0010", "seq": 10, "text": "Kita bahas versi lamma dulu."},
-           "CUE-x-a-0042": {"cue_id": "CUE-x-a-0042", "seq": 42, "text": "Lalu atur jadwal musindiri."},
+           "CUE-x-a-0042": {"cue_id": "CUE-x-a-0042", "seq": 42, "text": "Lalu tulis catatan nyasendri."},
            "CUE-x-a-0044": {"cue_id": "CUE-x-a-0044", "seq": 44, "text": "Sampai jumpa di bab 7."}}
     NEW = {2: {"seq": 2, "text": "Banyak pembaca mengira itu hanya kesalahan,"}, 10: {"seq": 10, "text": "Kita bahas versi lamma dulu."},
-           42: {"seq": 42, "text": "Lalu atur jadwal mu sendiri."}, 44: {"seq": 44, "text": "Sampai jumpa di bab 7."}}
+           42: {"seq": 42, "text": "Lalu tulis catatan nya sendiri."}, 44: {"seq": 44, "text": "Sampai jumpa di bab 7."}}
 
     def item(self, cue, statement, visible, quote=None):
         d = {"category": "contradiction", "statement": statement, "evidence_ids": [cue, "FRM-x-t00000001"],
@@ -201,8 +201,8 @@ class LegacyFindingTests(unittest.TestCase):
                                    "hanya kesalahan, padahal")["outcome"], "resolved_by_human_revision")
         self.assertEqual(self.item("CUE-x-a-0010", "The subtitle reads 'lamma'.", "Kita bahas versi lama dulu.")
                          ["outcome"], "still_present_in_source")
-        self.assertEqual(self.item("CUE-x-a-0042", "speech-recognition errors", "selalu atur jadwalmu sendiri.",
-                                   quote="Lalu atur jadwal musindiri.")["outcome"], "partially_resolved")
+        self.assertEqual(self.item("CUE-x-a-0042", "speech-recognition errors", "selalu tulis catatannya sendiri.",
+                                   quote="Lalu tulis catatan nyasendri.")["outcome"], "partially_resolved")
         self.assertEqual(self.item("CUE-x-a-0044", "The card shows BAB 6 while the narration says 7.",
                                    "BAB BERIKUTNYA | TOPIK A | BAB 6", quote="Sampai jumpa di bab 7.")
                          ["outcome"], "not_transcript_wording")
