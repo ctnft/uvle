@@ -130,36 +130,130 @@
       "properties": {
         "periodic_interval_seconds": {
           "type": "number",
-          "description": "Baseline sampling interval.",
-          "default": 30.0,
-          "minimum": 1,
+          "description": "Fixed-interval baseline sampling.",
+          "default": 3.0,
+          "minimum": 0.5,
           "maximum": 3600
         },
-        "max_frames_per_video": {
+        "important_interval_seconds": {
+          "type": "number",
+          "description": "Sampling interval inside visual-activity windows (important segments).",
+          "default": 1.0,
+          "minimum": 0.5,
+          "maximum": 10
+        },
+        "analysis_fps": {
+          "type": "number",
+          "description": "Rate of the low-resolution analysis stream used for change detection. Must be >= 2 / important_interval_seconds.",
+          "default": 4.0,
+          "minimum": 0.5,
+          "maximum": 30
+        },
+        "max_analysis_frames": {
           "type": "integer",
-          "description": "Hard cap on retained frames per video.",
-          "default": 240,
-          "minimum": 1,
-          "maximum": 5000
+          "description": "Upper bound on analysis frames per video; fps is lowered for long videos.",
+          "default": 30000,
+          "minimum": 100,
+          "maximum": 500000
+        },
+        "grid_columns": {
+          "type": "integer",
+          "description": "Region grid width in cells (rows follow the aspect ratio). Change detection is per cell, so small local changes are not averaged away.",
+          "default": 16,
+          "minimum": 4,
+          "maximum": 64
+        },
+        "cell_change_threshold": {
+          "type": "number",
+          "description": "Per-cell mean absolute RGB difference (0-1) that counts as a local visual change.",
+          "default": 0.035,
+          "minimum": 0.005,
+          "maximum": 0.5
         },
         "scene_threshold": {
           "type": "number",
-          "description": "RGB mean-difference threshold (0-1) for a scene change.",
-          "default": 0.3,
+          "description": "Whole-frame mean RGB difference (0-1) for a scene cut.",
+          "default": 0.25,
           "minimum": 0.01,
           "maximum": 0.99
         },
-        "dedup_threshold": {
+        "settle_seconds": {
           "type": "number",
-          "description": "Mean absolute RGB difference (0-255) at or below which frames are near-duplicates.",
-          "default": 6.0,
+          "description": "A change is captured once the region has been stable this long.",
+          "default": 0.5,
           "minimum": 0,
-          "maximum": 255
+          "maximum": 10
+        },
+        "dedup_cell_threshold": {
+          "type": "number",
+          "description": "Two frames are duplicates only if EVERY cell differs by at most this (0-1). Global similarity is never sufficient.",
+          "default": 0.012,
+          "minimum": 0,
+          "maximum": 0.2
+        },
+        "merge_tolerance_seconds": {
+          "type": "number",
+          "description": "Candidates closer than this are merged (reasons kept).",
+          "default": 0.25,
+          "minimum": 0,
+          "maximum": 5
+        },
+        "transcript_guided": {
+          "type": "boolean",
+          "description": "Sample frames at subtitle cues that mention visual or numeric content.",
+          "default": true
+        },
+        "transcript_cue_terms": {
+          "type": "array",
+          "description": "Lower-case cue terms (any language). Numbers and % always qualify. Domain terms belong in the local uvle.toml.",
+          "default": [
+            "this",
+            "here",
+            "look",
+            "see",
+            "notice",
+            "chart",
+            "figure",
+            "ini",
+            "lihat",
+            "perhatikan",
+            "contoh",
+            "gambar"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
         },
         "colour_sensitive": {
           "type": "boolean",
           "description": "Compare RGB, not luminance; required for chart colour states such as red/green candles.",
-          "default": true
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        },
+        "max_frames_per_video": {
+          "type": "integer",
+          "description": "Hard cap on retained frames per video; overflow is recorded, never silent.",
+          "default": 600,
+          "minimum": 1,
+          "maximum": 20000
+        },
+        "evidence_format": {
+          "type": "string",
+          "description": "Original-resolution evidence frame format.",
+          "default": "png",
+          "enum": [
+            "png",
+            "jpg"
+          ]
+        },
+        "preview_max_dimension": {
+          "type": "integer",
+          "description": "Longest side of the separate preview image.",
+          "default": 768,
+          "minimum": 128,
+          "maximum": 4096
         },
         "max_reinspection_frames": {
           "type": "integer",
@@ -167,6 +261,60 @@
           "default": 60,
           "minimum": 1,
           "maximum": 600
+        },
+        "max_roi_upscale": {
+          "type": "integer",
+          "description": "Largest upscale factor for a region-of-interest crop.",
+          "default": 4,
+          "minimum": 1,
+          "maximum": 8
+        }
+      }
+    },
+    "alignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "segment_target_seconds": {
+          "type": "number",
+          "description": "Preferred segment length for evidence packages.",
+          "default": 60.0,
+          "minimum": 5,
+          "maximum": 1800
+        },
+        "segment_max_seconds": {
+          "type": "number",
+          "description": "Hard maximum segment length.",
+          "default": 120.0,
+          "minimum": 10,
+          "maximum": 3600
+        },
+        "context_cues": {
+          "type": "integer",
+          "description": "Cues before/after a frame recorded as context.",
+          "default": 2,
+          "minimum": 0,
+          "maximum": 20
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_available_ram_mb": {
+          "type": "integer",
+          "description": "Stop safely before a stage if available RAM is lower.",
+          "default": 512,
+          "minimum": 64,
+          "maximum": 65536
+        },
+        "min_free_disk_gb": {
+          "type": "number",
+          "description": "Stop safely before a stage if the workspace drive has less free space.",
+          "default": 5.0,
+          "minimum": 0.5,
+          "maximum": 10000
         }
       }
     },
@@ -220,6 +368,13 @@
             "float16",
             "float32"
           ]
+        },
+        "min_coverage_ratio": {
+          "type": "number",
+          "description": "Subtitles covering less of the video than this are reported as not usable (ASR would be required).",
+          "default": 0.3,
+          "minimum": 0,
+          "maximum": 1
         }
       }
     },
@@ -291,8 +446,29 @@
         },
         "unattended_batch": {
           "type": "boolean",
-          "description": "Allow unattended runs. Off until V0.2 acceptance gate AI-4 is met (see docs/ACCEPTANCE_CRITERIA.md).",
+          "description": "Allow unattended runs. Off until AI-4 passes AND the operator separately approves (see docs/ACCEPTANCE_CRITERIA.md).",
           "default": false
+        },
+        "model": {
+          "type": "string",
+          "description": "Claude Code model alias; empty uses the account default.",
+          "default": ""
+        },
+        "max_frames_per_task": {
+          "type": "integer",
+          "description": "Images attached to one AI task.",
+          "default": 16,
+          "minimum": 1,
+          "maximum": 64
+        },
+        "task_image": {
+          "type": "string",
+          "description": "Image sent to Claude: original-resolution evidence or preview.",
+          "default": "original",
+          "enum": [
+            "original",
+            "preview"
+          ]
         }
       }
     },

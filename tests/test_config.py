@@ -70,7 +70,8 @@ class ConfigSchemaTests(unittest.TestCase):
             path.write_text("[visual]\nmax_frames_per_video = 100\n", encoding="utf-8")
             loaded = load(path)
             self.assertEqual(loaded.get("visual", "max_frames_per_video"), 100)
-            self.assertEqual(loaded.get("visual", "scene_threshold"), 0.30)
+            # V0.2: compare with the schema default rather than a hard-coded literal (default changed 0.30 -> 0.25).
+            self.assertEqual(loaded.get("visual", "scene_threshold"), SPEC["visual"]["scene_threshold"].default)
 
     def test_load_rejects_invalid_toml_and_values(self):
         with tempfile.TemporaryDirectory() as tmp:

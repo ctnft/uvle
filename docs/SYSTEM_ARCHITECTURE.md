@@ -1,6 +1,6 @@
 # System Architecture — UVLE
 
-Status: V0.1 (foundation). Components marked *planned* exist as interfaces in
+Status: V0.2 (evidence extraction; see §11). Components marked *planned* exist as interfaces in
 [src/uvle/core/interfaces.py](../src/uvle/core/interfaces.py) only.
 
 ## 1. Goals and constraints
@@ -37,19 +37,19 @@ Those skills are applied to **unseen practical cases** and scored.
 
 | Package | Responsibility | Interface | Planned |
 |---|---|---|---|
-| `uvle.sources` | Register originals by SHA-256 and verify they are unchanged. Never write to them. | `SourceManager` | V0.2 |
-| `uvle.preprocess` | ffprobe metadata, mono 16 kHz audio, 9×8 RGB thumbnail stream. All FFmpeg calls are argv lists with timeouts. | `Preprocessor` | V0.2 |
-| `uvle.transcript` | Embedded subtitle streams, then sidecar SRT/VTT (literal match), then optional local ASR. Sanitized cues with method labels. | `TranscriptParser` | V0.2 |
-| `uvle.visual` | Periodic + RGB scene change + transcript-cue frames, fused (±2 s) with source tags, deduplicated, capped. Digest-checked reinspection windows. | `VisualExtractor` | V0.2 |
-| `uvle.alignment` | Group cues and frames into time-bounded segments. Boundary-window scoring for frames near topic changes. | `TemporalAligner` | V0.2 (temporal), V0.3 (scored) |
-| `uvle.ai` | `ModelRunner` over the Claude Code CLI: schema-constrained, tool-restricted, ledgered, usage-limit aware. | `ModelRunner` | V0.2 |
+| `uvle.sources` | Register originals by SHA-256 (single file or recursive), Unicode-safe subtitle matching, duplicate and updated-subtitle detection. Never write to originals. | `SourceManager` | **V0.2 ✔** |
+| `uvle.preprocess` | ffprobe metadata; streamed area-averaged RGB grid (16 columns, 4 fps); original-resolution frame + preview extraction; crops. argv lists with timeouts. (Audio extraction deferred until ASR is needed.) | `media.py` | **V0.2 ✔** |
+| `uvle.transcript` | Embedded subtitle streams, then sidecar SRT/VTT. Encoding detection, hour-less timestamps, overlaps and malformed blocks reported, never dropped. ASR flagged as required, not run. | `subtitles.py` | **V0.2 ✔** (ASR: when needed) |
+| `uvle.visual` | Region-grid change detection (colour-aware, settle / transient / brief-hold), scene cuts, baseline, transcript cues, dense activity sampling; merge, dedup against the last retained frame, cap. Validated reinspection (frame, range, original, ROI, before/after, context). | `analysis.py`, `reinspect.py` | **V0.2 ✔** (ADR-012) |
+| `uvle.alignment` | Segments (target 60 s, max 120 s, cut at a scene or cue end); per-frame during / previous / next cues and context; chronological timeline. | `timeline.py` | **V0.2 ✔** (temporal), V0.3 (scored) |
+| `uvle.ai` | `ClaudeCodeRunner` (preflight, budget, classification, redaction), evidence packages, grounding validator, supervised pilot, AI-4 self-test. | `runner.py`, `pilot.py` | **V0.2 ✔** (supervised only) |
 | `uvle.knowledge` | Segment to candidate claims and procedures citing evidence IDs. | `KnowledgeExtractor` | V0.3 |
 | `uvle.validation` | Deterministic gates: evidence IDs exist, timestamps fall inside cited ranges, quoted text appears in cues/OCR, numbers are grounded, origin rules hold. | `EvidenceValidator` | V0.3 |
 | `uvle.repository` | SQLite knowledge store: sources, evidence, claims, status history, links. | `KnowledgeRepository` | V0.3 |
 | `uvle.integration` | Cross-episode duplicate linking, refinement chains, contradiction records. Both positions are always kept. | `CrossEpisodeIntegrator` | V0.4 |
 | `uvle.skills` | Compile validated knowledge into `SKILL.md` + `references/`, validated against the Agent Skills rules. | `SkillCompiler` | V0.4 |
 | `uvle.evaluation` | Apply a skill to held-out practical cases and grade with evidence citations. | `PracticalEvaluator` | V0.5 |
-| `uvle.orchestration` | Sequential batch runner with stage and item checkpoints, resume, and pause on usage limit. | `BatchOrchestrator` | V0.2 |
+| `uvle.orchestration` | SQLite project store (versioned schema, migrations, crash recovery); fingerprinted stage graph; sequential batch, resume, pause on low resources. | `store.py`, `pipeline.py` | **V0.2 ✔** |
 | `uvle.domains.trading` | Interfaces for chart analysis, OHLCV, patterns, hypothetical scenarios, risk, plans, monitoring, notifications, backtest, paper trading. **No order execution.** | see module | V0.6+ |
 | `uvle.config` | `uvle.toml` schema, defaults, locked invariants. | — | **V0.1 ✔** |
 | `uvle.diagnostics` | `uvle doctor`. | — | **V0.1 ✔** |
@@ -75,24 +75,27 @@ Defined in [src/uvle/core/models.py](../src/uvle/core/models.py) and enforced at
 ## 4. Workspace layout (per project, under `workspace.root`, git-ignored)
 
 ```
-workspaces/<project>/
-  project.sqlite3            # authoritative state: stages, tasks, AI-call ledger, knowledge
-  progress.json              # human-readable mirror of state (never authoritative)
-  sources/SRC-001.json       # registration record; the video itself stays where it is
-  SRC-001/
-    probe.json  audio.wav  transcript.jsonl  thumbs.rgb
-    frames/frm-0001.jpg …    frames.json (timestamp, sha256, selection sources)
-    segments.json
-  ai/
-    tasks/<task-id>/          # prompt.md, input.json, attached frames (copies), output.json
-    ledger.jsonl              # mirror of the AI-call ledger table
-  knowledge/ claims.jsonl  procedures.jsonl  conflicts.jsonl
-  skills/<skill-name>/SKILL.md, references/…
-  evaluations/<run-id>/
+workspaces/<ws>/
+  workspace.json               # name, created_at, uvle_version
+  project.sqlite3 (+ -wal)     # authoritative state; schema version in meta (currently 2)
+  episodes/SRC-<sha12>/
+    analysis/grid.bin, analysis.json, selection.json
+    frames/FRM-…png            # original resolution, selected frames
+    previews/FRM-…jpg          # ≤768 px previews
+    reinspect/FRM-…png|jpg     # on-demand frames (never removed by selection)
+    roi/ROI-…png               # region crops (upscaled; never modifies the source frames)
+    subtitles/embedded-NN.srt  # extracted embedded streams (derived)
+    manifest.json, timeline.jsonl   # docs/EVIDENCE_MANIFEST.md
+  ai/tasks/<task-id>/          # package.json, prompt.md, frames/, regions/, call-N.json, result.json, validation.json
+  reports/                     # episode-specific reports (private)
 ```
 
-Originals are referenced by absolute path in the project database only. Exported artifacts use `SRC-` IDs
-and display names, never absolute paths.
+Tables: meta, workspace, episodes, source_files (with status), runs, config_fingerprints, stages, subtitle_segments,
+subtitle_issues, frames, suppressed_candidates, scene_boundaries, visual_changes, segments, alignments, regions,
+reinspection_requests, ai_tasks, ai_calls, issues.
+
+Originals are referenced by absolute path in `source_files` only. The manifest and AI packages contain only
+workspace-relative paths.
 
 ## 5. Claude Code integration (`uvle.ai`)
 
@@ -103,13 +106,13 @@ claude.ai subscription. This matches the documented use for individuals (code.cl
 headless, legal-and-compliance; verified 2026-12-28). There is no API key path, no token handling, and
 no browser automation.
 
-### Invocation contract (to be verified by V0.2 spike before use)
+### Invocation contract (verified with Claude Code 2.1.327 in the V0.2 pilot; ADR-013)
 
 ```
 claude -p
   --output-format json --json-schema <task schema>     # result in .structured_output
   --tools Read                                         # read attached frames only; no Bash/Edit/Web
-  --restricted --strict-mcp-config                     # no code tools, no MCP, no user/project settings
+  --restricted --safe-mode --strict-mcp-config         # no code tools, no CLAUDE.md/skills/hooks/MCP/settings
   --permission-prompts none                            # anything that would prompt is denied
   --no-session-persistence --disable-slash-commands
   [--model <configured>]
@@ -146,13 +149,17 @@ the batch runner is attended by default (`ai.unattended_batch = false`) until ac
 
 ## 6. Orchestration and resume
 
-* **Stages** per source: `register → probe → transcript → thumbs → frames → segments → ai_extract → validate → store`.
-* **Tasks** inside stages (frame batches, AI calls) have their own rows, so resume is per item.
-* A stage is reused only if its **input fingerprint** (source SHA-256 + relevant config subset + upstream
-  artifact hashes + prompt/schema version) is unchanged. Otherwise it reruns. Plain file existence is never trusted.
-* States: `pending | running | complete | failed | paused | rejected`. On start, a `running` row left by a
-  crash is treated as `failed`.
-* One video at a time. FFmpeg and ASR never run concurrently with each other.
+* **Stages** per episode: `probe → subtitles → analysis → selection → extract → align`, with dependencies
+  `subtitles, analysis ← probe`, `selection ← analysis + subtitles`, `extract ← selection`,
+  `align ← extract + subtitles`. Editing a subtitle therefore never re-runs analysis.
+* A stage is reused only if its **fingerprint** matches and its outputs are still valid. The fingerprint covers the
+  stage version, the source SHA-256, the relevant config subset, the upstream fingerprints, and the subtitle hashes
+  plus a size/mtime check of each file. File existence alone is never trusted.
+* States: `pending | running | complete | failed | interrupted | paused | skipped`. On open, `running` rows left by a
+  crash become `interrupted`. Writes are atomic (`.tmp` + rename). Extract is idempotent per frame.
+* Low RAM or disk → the stage is `paused` with an issue. A failure in one episode does not stop the batch. The batch
+  limit is `batch.max_videos_per_run`.
+* One video at a time. FFmpeg calls never run concurrently.
 
 ## 7. Cross-episode integration (V0.4)
 
@@ -180,3 +187,15 @@ No "validated" or "live" state exists. Scenarios are typed `HypotheticalScenario
 ## 10. Architectural decisions
 
 Recorded in [docs/adr/DECISIONS.md](adr/DECISIONS.md).
+
+## 11. V0.2 status
+
+Implemented and tested: everything marked **V0.2 ✔** above. The Episode 91 pilot results and the coverage
+comparison are in the private workspace reports; the generic results are in docs/reports/.
+
+Not in V0.2:
+- OCR: on-screen text is read by people or the model, not machine-verified;
+- ASR;
+- knowledge extraction;
+- skills;
+- unattended AI.

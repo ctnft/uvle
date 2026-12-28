@@ -19,6 +19,10 @@ Criteria are testable. "Auto" means it is covered by `python -m unittest discove
 
 ## V0.2 — Evidence extraction and Claude Code spike
 
+Status at 2026-12-28: see [reports/V0_2_ACCEPTANCE_REPORT.md](reports/V0_2_ACCEPTANCE_REPORT.md). In short: every
+criterion met except E-3 (implemented; not exercised on real media), with deviations noted for E-4 and E-5. AI-4
+passed; unattended batch is still disabled and awaits separate approval.
+
 | ID | Criterion |
 |---|---|
 | E-1 | Registering a video records SHA-256, duration, and display name. The original file's bytes and mtime are unchanged afterwards (test compares before/after). |

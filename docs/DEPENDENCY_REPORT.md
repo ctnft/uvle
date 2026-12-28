@@ -72,3 +72,9 @@ support article "Using Claude Code with your Pro or Max plan"):
 * Flags confirmed present in 2.1.327: `--json-schema`, `--output-format`, `--tools`, `--restricted`,
   `--strict-mcp-config`, `--permission-prompts`, `--no-session-persistence`, `--disable-slash-commands`, `--model`.
   **Not yet exercised.** The V0.2 spike must confirm real behaviour (especially `--restricted` + `--tools Read` reading images).
+
+## V0.2 update (2026-12-28)
+
+No dependencies were added in V0.2. The project still uses only the standard library plus external FFmpeg/FFprobe and the
+Claude Code CLI 2.1.327 (native `.exe`). faster-whisper was **not** installed: the Episode 91 SRT is usable
+(coverage 99.6%). OCR remains uninstalled; the V0.3 proposal asks for approval to *evaluate* candidates.

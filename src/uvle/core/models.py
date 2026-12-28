@@ -21,7 +21,11 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
-ID_PATTERN = re.compile(r"^(SRC|CUE|FRM|OCR|USR|EXT|INF|CLM|CON)-[0-9A-Za-z]{3,40}$")
+# Prefix, then an alphanumeric body that may contain internal '-' or '_' so IDs can be
+# stable and source-scoped, e.g. FRM-3f2a9c1d0b7e-t00012345 (V0.2, ADR-010).
+ID_PATTERN = re.compile(
+    r"^(SRC|CUE|FRM|ROI|SCN|SEG|OCR|USR|EXT|INF|CLM|CON)-[0-9A-Za-z](?:[0-9A-Za-z_-]{1,78}[0-9A-Za-z])?$")
+EVIDENCE_PREFIXES = ("CUE", "FRM", "ROI", "SCN", "SEG", "OCR", "USR", "EXT", "INF")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -32,6 +36,7 @@ class RecordError(ValueError):
 class EvidenceKind(str, Enum):
     TRANSCRIPT = "transcript"   # subtitle cue or ASR segment
     FRAME = "frame"             # extracted still image
+    REGION = "region"           # region-of-interest crop derived from a frame (original untouched)
     OCR = "ocr"                 # text read from a frame
     USER = "user"               # answer given by the operator
     EXTERNAL = "external"       # outside reference consulted for verification
@@ -39,7 +44,7 @@ class EvidenceKind(str, Enum):
 
     @property
     def is_primary(self) -> bool:
-        return self in (EvidenceKind.TRANSCRIPT, EvidenceKind.FRAME, EvidenceKind.OCR)
+        return self in (EvidenceKind.TRANSCRIPT, EvidenceKind.FRAME, EvidenceKind.REGION, EvidenceKind.OCR)
 
 
 class Origin(str, Enum):
@@ -108,7 +113,8 @@ class EvidenceRef:
     locator: str | None = None          # e.g. URL or citation for EXTERNAL
 
     def __post_init__(self) -> None:
-        prefix = {EvidenceKind.TRANSCRIPT: "CUE", EvidenceKind.FRAME: "FRM", EvidenceKind.OCR: "OCR",
+        prefix = {EvidenceKind.TRANSCRIPT: "CUE", EvidenceKind.FRAME: "FRM", EvidenceKind.REGION: "ROI",
+                  EvidenceKind.OCR: "OCR",
                   EvidenceKind.USER: "USR", EvidenceKind.EXTERNAL: "EXT", EvidenceKind.INFERENCE: "INF"}
         _check_id(self.id, prefix[self.kind])
         _check_time(self.start_seconds, self.end_seconds)
@@ -116,7 +122,7 @@ class EvidenceRef:
             if self.source_id is None or self.start_seconds is None:
                 raise RecordError(f"{self.id}: primary evidence needs source_id and start_seconds")
             _check_id(self.source_id, "SRC")
-        if self.kind in (EvidenceKind.FRAME,) and not self.artifact_path:
+        if self.kind in (EvidenceKind.FRAME, EvidenceKind.REGION) and not self.artifact_path:
             raise RecordError(f"{self.id}: frame evidence needs artifact_path")
         if self.artifact_sha256 is not None and not SHA256_PATTERN.fullmatch(self.artifact_sha256):
             raise RecordError(f"{self.id}: artifact_sha256 must be 64 lowercase hex characters")

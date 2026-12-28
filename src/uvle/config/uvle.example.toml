@@ -23,12 +23,34 @@ hwaccel = "none"                 # none | auto | cuda | d3d11va
 subprocess_timeout_seconds = 3600
 
 [visual]
-periodic_interval_seconds = 30.0
-max_frames_per_video = 240
-scene_threshold = 0.30
-dedup_threshold = 6.0
-colour_sensitive = true
+# Calibration parameters (initial values for V0.2), not universal rules.
+periodic_interval_seconds = 3.0
+important_interval_seconds = 1.0
+analysis_fps = 4.0
+max_analysis_frames = 30000
+grid_columns = 16
+cell_change_threshold = 0.035
+scene_threshold = 0.25
+settle_seconds = 0.5
+dedup_cell_threshold = 0.012
+merge_tolerance_seconds = 0.25
+transcript_guided = true
+transcript_cue_terms = ["this", "here", "look", "see", "notice", "chart", "figure", "ini", "lihat", "perhatikan", "contoh", "gambar"]
+colour_sensitive = true          # LOCKED
+max_frames_per_video = 600
+evidence_format = "png"          # png | jpg (original resolution)
+preview_max_dimension = 768
 max_reinspection_frames = 60
+max_roi_upscale = 4
+
+[alignment]
+segment_target_seconds = 60.0
+segment_max_seconds = 120.0
+context_cues = 2
+
+[resources]
+min_available_ram_mb = 512
+min_free_disk_gb = 5.0
 
 [transcript]
 source_order = ["embedded", "sidecar", "local_asr"]
@@ -36,6 +58,7 @@ asr_engine = "none"              # none | faster-whisper (install only after app
 asr_model = "small"
 asr_device = "cpu"               # cpu | cuda
 asr_compute_type = "int8"
+min_coverage_ratio = 0.3
 
 [ai]
 provider = "claude_code"         # LOCKED
@@ -46,7 +69,10 @@ call_timeout_seconds = 900
 max_calls_per_run = 25
 max_attempts_per_task = 2
 on_usage_limit = "pause"         # pause | stop
-unattended_batch = false
+unattended_batch = false         # requires AI-4 pass AND separate approval
+model = ""                       # empty = account default
+max_frames_per_task = 16
+task_image = "original"          # original | preview
 
 [batch]
 sequential = true                # LOCKED

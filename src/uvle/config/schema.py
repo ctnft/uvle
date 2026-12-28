@@ -61,16 +61,57 @@ SPEC: dict[str, dict[str, Field]] = {
                                             minimum=10, maximum=86_400),
     },
     "visual": {
-        "periodic_interval_seconds": Field(float, 30.0, "Baseline sampling interval.", minimum=1, maximum=3600),
-        "max_frames_per_video": Field(int, 240, "Hard cap on retained frames per video.", minimum=1, maximum=5000),
-        "scene_threshold": Field(float, 0.30, "RGB mean-difference threshold (0-1) for a scene change.",
+        # Calibration parameters (V0.2 initial values), not universal rules.
+        "periodic_interval_seconds": Field(float, 3.0, "Fixed-interval baseline sampling.", minimum=0.5, maximum=3600),
+        "important_interval_seconds": Field(float, 1.0, "Sampling interval inside visual-activity windows "
+                                            "(important segments).", minimum=0.5, maximum=10),
+        "analysis_fps": Field(float, 4.0, "Rate of the low-resolution analysis stream used for change "
+                              "detection. Must be >= 2 / important_interval_seconds.", minimum=0.5, maximum=30),
+        "max_analysis_frames": Field(int, 30000, "Upper bound on analysis frames per video; fps is lowered "
+                                     "for long videos.", minimum=100, maximum=500_000),
+        "grid_columns": Field(int, 16, "Region grid width in cells (rows follow the aspect ratio). Change "
+                              "detection is per cell, so small local changes are not averaged away.",
+                              minimum=4, maximum=64),
+        "cell_change_threshold": Field(float, 0.035, "Per-cell mean absolute RGB difference (0-1) that counts "
+                                       "as a local visual change.", minimum=0.005, maximum=0.5),
+        "scene_threshold": Field(float, 0.25, "Whole-frame mean RGB difference (0-1) for a scene cut.",
                                  minimum=0.01, maximum=0.99),
-        "dedup_threshold": Field(float, 6.0, "Mean absolute RGB difference (0-255) at or below which "
-                                 "frames are near-duplicates.", minimum=0, maximum=255),
+        "settle_seconds": Field(float, 0.5, "A change is captured once the region has been stable this long.",
+                                minimum=0, maximum=10),
+        "dedup_cell_threshold": Field(float, 0.012, "Two frames are duplicates only if EVERY cell differs by "
+                                      "at most this (0-1). Global similarity is never sufficient.",
+                                      minimum=0, maximum=0.2),
+        "merge_tolerance_seconds": Field(float, 0.25, "Candidates closer than this are merged (reasons kept).",
+                                         minimum=0, maximum=5),
+        "transcript_guided": Field(bool, True, "Sample frames at subtitle cues that mention visual or "
+                                   "numeric content."),
+        "transcript_cue_terms": Field(list, ["this", "here", "look", "see", "notice", "chart", "figure",
+                                             "ini", "lihat", "perhatikan", "contoh", "gambar"],
+                                      "Lower-case cue terms (any language). Numbers and % always qualify. "
+                                      "Domain terms belong in the local uvle.toml."),
         "colour_sensitive": Field(bool, True, "Compare RGB, not luminance; required for chart colour "
-                                  "states such as red/green candles."),
+                                  "states such as red/green candles.", locked=True),
+        "max_frames_per_video": Field(int, 600, "Hard cap on retained frames per video; overflow is "
+                                      "recorded, never silent.", minimum=1, maximum=20000),
+        "evidence_format": Field(str, "png", "Original-resolution evidence frame format.", choices=("png", "jpg")),
+        "preview_max_dimension": Field(int, 768, "Longest side of the separate preview image.",
+                                       minimum=128, maximum=4096),
         "max_reinspection_frames": Field(int, 60, "Cap for one dense-window reinspection request.",
                                          minimum=1, maximum=600),
+        "max_roi_upscale": Field(int, 4, "Largest upscale factor for a region-of-interest crop.",
+                                 minimum=1, maximum=8),
+    },
+    "alignment": {
+        "segment_target_seconds": Field(float, 60.0, "Preferred segment length for evidence packages.",
+                                        minimum=5, maximum=1800),
+        "segment_max_seconds": Field(float, 120.0, "Hard maximum segment length.", minimum=10, maximum=3600),
+        "context_cues": Field(int, 2, "Cues before/after a frame recorded as context.", minimum=0, maximum=20),
+    },
+    "resources": {
+        "min_available_ram_mb": Field(int, 512, "Stop safely before a stage if available RAM is lower.",
+                                      minimum=64, maximum=65536),
+        "min_free_disk_gb": Field(float, 5.0, "Stop safely before a stage if the workspace drive has less "
+                                  "free space.", minimum=0.5, maximum=10000),
     },
     "transcript": {
         "source_order": Field(list, ["embedded", "sidecar", "local_asr"],
@@ -80,6 +121,8 @@ SPEC: dict[str, dict[str, Field]] = {
         "asr_model": Field(str, "small", "ASR model size. 'small' or 'medium' fit 6 GB VRAM at int8/float16."),
         "asr_device": Field(str, "cpu", "ASR device.", choices=("cpu", "cuda")),
         "asr_compute_type": Field(str, "int8", "ASR numeric precision.", choices=("int8", "int8_float16", "float16", "float32")),
+        "min_coverage_ratio": Field(float, 0.3, "Subtitles covering less of the video than this are "
+                                    "reported as not usable (ASR would be required).", minimum=0, maximum=1),
     },
     "ai": {
         "provider": Field(str, "claude_code", "Only the official, locally authenticated Claude Code CLI "
@@ -95,8 +138,12 @@ SPEC: dict[str, dict[str, Field]] = {
         "max_attempts_per_task": Field(int, 2, "Attempts for a task returning invalid output.", minimum=1, maximum=5),
         "on_usage_limit": Field(str, "pause", "On a usage limit: checkpoint and pause, or stop.",
                                 choices=("pause", "stop")),
-        "unattended_batch": Field(bool, False, "Allow unattended runs. Off until V0.2 acceptance gate "
-                                  "AI-4 is met (see docs/ACCEPTANCE_CRITERIA.md)."),
+        "unattended_batch": Field(bool, False, "Allow unattended runs. Off until AI-4 passes AND the operator "
+                                  "separately approves (see docs/ACCEPTANCE_CRITERIA.md)."),
+        "model": Field(str, "", "Claude Code model alias; empty uses the account default."),
+        "max_frames_per_task": Field(int, 16, "Images attached to one AI task.", minimum=1, maximum=64),
+        "task_image": Field(str, "original", "Image sent to Claude: original-resolution evidence or preview.",
+                            choices=("original", "preview")),
     },
     "batch": {
         "sequential": Field(bool, True, "Process one video at a time (6 GB VRAM, 20 GB RAM).", locked=True),
@@ -177,6 +224,10 @@ def validate(data: Any) -> list[str]:
     return errors
 
 
+def _num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _cross_field_errors(data: dict) -> list[str]:
     errors = []
     sources = data.get("sources", {}) if isinstance(data.get("sources"), dict) else {}
@@ -193,6 +244,20 @@ def _cross_field_errors(data: dict) -> list[str]:
             errors.append(f"transcript.source_order has unknown entries: {', '.join(unknown)}")
         if len(set(order)) != len(order):
             errors.append("transcript.source_order has duplicate entries")
+    visual = data.get("visual", {}) if isinstance(data.get("visual"), dict) else {}
+    vd = SPEC["visual"]
+    fps = visual.get("analysis_fps", vd["analysis_fps"].default)
+    important = visual.get("important_interval_seconds", vd["important_interval_seconds"].default)
+    if _num(fps) and _num(important) and fps * important < 2 - 1e-9:
+        errors.append("visual.analysis_fps must be >= 2 / visual.important_interval_seconds")
+    terms = visual.get("transcript_cue_terms")
+    if isinstance(terms, list) and any(t != t.lower() or not t.strip() for t in terms if isinstance(t, str)):
+        errors.append("visual.transcript_cue_terms entries must be non-empty lower-case strings")
+    alignment = data.get("alignment", {}) if isinstance(data.get("alignment"), dict) else {}
+    target = alignment.get("segment_target_seconds", SPEC["alignment"]["segment_target_seconds"].default)
+    maximum = alignment.get("segment_max_seconds", SPEC["alignment"]["segment_max_seconds"].default)
+    if _num(target) and _num(maximum) and target > maximum:
+        errors.append("alignment.segment_target_seconds must be <= alignment.segment_max_seconds")
     for key in ("video_extensions", "subtitle_extensions"):
         exts = sources.get(key)
         if isinstance(exts, list) and any(not e.startswith(".") or e != e.lower() for e in exts):
