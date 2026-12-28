@@ -1,20 +1,47 @@
 # V0.3 Acceptance Report
 
-Status as of 2026-12-28, after the authorised live run and the deterministic remediation (ADR-024).
+**V0.3 status: ACCEPTED (2026-12-29)**, on the user's authorization after the final verification below. The live
+run and the remediation of 2026-12-28 are unchanged further down.
 
-| # | Status | State |
+| # | Criterion | State |
 |---|---|---|
-| 1 | Technical learning pipeline complete | ✅ Episode 91: all 14 stages valid, `learning complete: True` |
-| 2 | Evidence coverage complete | ✅ CRITICAL 68/68 accessed and described |
-| 3 | Knowledge validation complete, with documented flags | ✅ 34 supported, 4 flagged, 0 rejected |
-| 4 | Comprehension evaluation complete | ✅ executed (9 pass, 8 needs_review, 2 fail; original scores kept) |
-| 5 | Human adjudication | ⏳ pending (10 comprehension cases, 4 flagged records) |
-| 6 | **V0.3 final acceptance** | **⏳ pending** item 5 |
+| 1 | Technical learning pipeline complete | ✅ Episode 91: all 14 stages valid, `learning complete: True`, 0 calls still needed |
+| 2 | Registered evidence coverage | ✅ CRITICAL 68/68 inspected; 0 unresolved CRITICAL gaps among *registered* CRITICAL evidence. This is coverage of the frames UVLE registered, not a guarantee that every important moment of the video was detected (heuristic selection; see docs/SCALABLE_LEARNING_ARCHITECTURE.md §2.3) |
+| 3 | Knowledge validation, with documented flags | ✅ 35 supported, 3 flagged, 0 rejected by the validator. Human dispositions are recorded separately: 2 kept flagged, 1 rejected as operational knowledge (kept, excluded from authoritative use), 1 confirmed supported |
+| 4 | Comprehension evaluation | ✅ Original automatic: 9 pass, 8 needs_review, 1 fail, 1 fail_declined (unchanged). Re-grade `grade-v2`: 9 pass, 10 needs review. Human set (ADR-027): 10 correct. Combined: 19/19 semantically correct, with 3 citation deficiencies and 2 verdict-classification mismatches kept |
+| 5 | Software defects from the audit | ✅ D1–D5 fixed with regression tests (ADR-025) |
+| 6 | Human adjudication | ✅ 15 decisions recorded in set `EP91-V03-final` (10 comprehension, 4 knowledge, 1 coverage), bound by hash to the reviewed subjects |
+| 7 | Migration integrity | ✅ Schema 6. Migrations 4→5→6 tested; each live step diffed table by table against a backup; backups kept for every step |
+| 8 | No AI during finalization | ✅ `ai_calls` unchanged at 18 |
 
-Technical completion is not demonstrated comprehension.
+The comprehension result is evidence of consistency with the source only. It is not proof of trading competence,
+profitability, external factual validity or Agent Skill performance. The original automatic evaluation remains
+9/19 passes and is not reported as 19/19.
+
+**Call counts.**
+* The 14-call baseline is run 13 only: the V0.3 learning run of Episode 91 (10 visual, 3 synthesis,
+  1 comprehension). It is the only valid basis for V0.3.1 performance comparisons.
+* The 18 rows in the workspace `ai_calls` table are run 13 plus 4 V0.2 pilot calls (runs 7–9: different prompts,
+  schema and task kinds).
+* The V0.3 live authorization counted 17 of 18 approved calls: run 13 (14) plus 3 self-test calls in separate
+  self-test workspaces.
+* Do not compare across these scopes.
 
 This summary contains no lesson content. The detailed report is private:
 `workspaces/lion-capital/reports/V0_3_FINAL_ACCEPTANCE_EP91.md`.
+
+## Acceptance fixes (2026-12-29, ADR-025)
+
+| Area | Result |
+|---|---|
+| Defects | D1: negated practical-claim wording was flagged. D2: verdict-label ambiguity was auto-failed, and absence answers had no distinct class. D3: `needs_reinspection` was not cleared by a clear linked reinspection. D4: the domain was not persisted, so status without `--domain` showed 4 stages stale and a run would have spent 4 calls. D5: inspection commands wrote; status persisted coverage rows and recorded a plan on a fresh episode, a view with another config superseded the plan, and any view open marked running work interrupted. |
+| Reproduction | Each defect reproduced on `af48bee` with synthetic fixtures before the fix (27 tests in `tests/test_v03_acceptance_fixes.py`, including no-logical-write checks per inspection command, migration 4→5, and unknown or mixed domains). |
+| Semantics | D1 (`learn-validate-v2`): exempts only direct negation, uncertainty and warnings; affirmative, ambiguous and mixed sentences still flag. D2 (`grade-v2`): seven semantic classes; label mismatches go to `needs_review_*` with a candidate class; no absence answer is auto-correct; no v1 failure can pass. D3 (`reinspection-link-v1`): timestamp overlap alone never resolves; resolution history is append-only. D4: backfill only for a single unambiguous domain, with provenance. D5: rolled-back views without crash recovery. |
+| Migration | A first version of migration 5 had been applied before the semantics were tightened. It was archived, not edited, and the workspace was restored to schema 4 and checked identical to its backup before the final migration was applied. |
+| Applied to Episode 91 | Migration 5 backfilled domain `trading` (all 38 knowledge records agree). `knowledge validate`: 1 record flagged → supported (history recorded; superseded validation files archived byte-identical). The comprehension checkpoint was re-keyed after verifying that the stored answer package was identical. `comprehension regrade`: 2 cases fail → needs review (separate score set). 1 SUPPORTING frame needs_reinspection → inspected via its linked reinspection request. **0 Claude calls** (`ai_calls` still 18). |
+| Preserved | Unchanged against the backup: visual groups, learning plans, original comprehension results, AI call log, frames, knowledge evidence links, findings, reinspection requests, transcript revisions. Every task and episode file is byte-identical except the three archived validation files. Transcript file hash unchanged. |
+| Tests | 211, OK on Python 3.11, 3.12 and 3.13 with `-W error::ResourceWarning`, 1 skipped (after ADR-027 and the fixture cleanup). Doctor: 17 ok. |
+| Remaining | None for V0.3. Flagged and rejected knowledge is preserved by design and does not block acceptance. |
 
 ## Live acceptance (2026-12-28)
 
