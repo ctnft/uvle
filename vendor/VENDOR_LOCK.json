@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "reviewed_at": "2026-12-28",
+  "policy": "Reference-only checkouts. Nothing here is imported, installed, or executed by UVLE. Code reuse happens by reimplementation inside src/uvle with attribution in docs/REPOSITORY_AUDIT.md.",
+  "repositories": [
+    {
+      "name": "video-to-skill",
+      "path": "vendor/video-to-skill",
+      "upstream": "https://github.com/AndersonPaulinoDev/video-to-skill.git",
+      "commit": "ab8a63f2013b5c84f7f4fc3a473eb1a8f1b674b4",
+      "commit_date": "2026-09-03",
+      "version": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "Video2Knowledge",
+      "path": "vendor/Video2Knowledge",
+      "upstream": "https://github.com/Ghiathash/Video2Knowledge.git",
+      "commit": "c48f03afae0aaacc4a18d2b72042f836f7ea4ac7",
+      "commit_date": "2026-09-12",
+      "version": "unversioned (5 commits)",
+      "license": "MIT"
+    },
+    {
+      "name": "anthropic-skills",
+      "path": "vendor/anthropic-skills",
+      "upstream": "https://github.com/anthropics/skills.git",
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "commit_date": "2026-12-22",
+      "version": "marketplace 1.0.0",
+      "license": "Apache-2.0 (per-skill LICENSE.txt; doc-coauthoring has none)"
+    }
+  ]
+}

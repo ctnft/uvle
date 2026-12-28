@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uvle"
+version = "0.1.0"
+description = "Universal Video Learning Engine: private, local-first, evidence-grounded learning from educational video."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary - private personal workspace" }
+# V0.1 deliberately has zero runtime dependencies (standard library only).
+# Any addition requires an entry in docs/DEPENDENCY_REPORT.md and explicit approval.
+dependencies = []
+
+[project.scripts]
+uvle = "uvle.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+uvle = ["config/*.toml"]

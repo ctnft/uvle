@@ -1,0 +1,63 @@
+# UVLE local configuration (copy to <project root>/uvle.toml with `uvle config init`).
+# Schema: schemas/uvle-config.schema.json (generated from src/uvle/config/schema.py).
+# Unknown keys are rejected. Keys marked LOCKED are safety invariants and accept only the value shown.
+
+[meta]
+schema_version = 1
+
+[workspace]
+root = "workspaces"              # private material lives here; git-ignored
+require_non_system_drive = true  # C: is nearly full on the target machine
+min_free_gb = 20.0
+
+[sources]
+video_extensions = [".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mpeg", ".mpg"]
+subtitle_extensions = [".srt", ".vtt"]
+allow_remote_urls = false
+originals_read_only = true       # LOCKED
+
+[preprocess]
+ffmpeg = "ffmpeg"
+ffprobe = "ffprobe"
+hwaccel = "none"                 # none | auto | cuda | d3d11va
+subprocess_timeout_seconds = 3600
+
+[visual]
+periodic_interval_seconds = 30.0
+max_frames_per_video = 240
+scene_threshold = 0.30
+dedup_threshold = 6.0
+colour_sensitive = true
+max_reinspection_frames = 60
+
+[transcript]
+source_order = ["embedded", "sidecar", "local_asr"]
+asr_engine = "none"              # none | faster-whisper (install only after approval)
+asr_model = "small"
+asr_device = "cpu"               # cpu | cuda
+asr_compute_type = "int8"
+
+[ai]
+provider = "claude_code"         # LOCKED
+claude_executable = "claude"
+required_auth_method = "claude.ai"  # LOCKED: subscription login, never API key
+allow_api_key_billing = false    # LOCKED
+call_timeout_seconds = 900
+max_calls_per_run = 25
+max_attempts_per_task = 2
+on_usage_limit = "pause"         # pause | stop
+unattended_batch = false
+
+[batch]
+sequential = true                # LOCKED
+max_videos_per_run = 5
+
+[security]
+execute_extracted_commands = false  # LOCKED
+treat_content_as_untrusted = true   # LOCKED
+redact_pii_in_outputs = true
+network_access = "claude_code_only"
+
+[domain]
+active = "none"                  # none | trading (interfaces only in V0.1)
+trading_order_execution = false  # LOCKED

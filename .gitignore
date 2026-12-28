@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Local configuration (may contain machine paths); the example is committed.
+/uvle.toml
+
+# Private learning material, extracted evidence, and generated knowledge.
+# Never commit: videos, subtitles, frames, transcripts, OCR, model output.
+/workspaces/
+
+# Third-party repositories are audited in place and pinned in vendor/VENDOR_LOCK.json.
+/vendor/*
+!/vendor/VENDOR_LOCK.json
+!/vendor/README.md
+
+# Model caches and media
+/models/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.wav
+
+# Secrets (never expected in this project)
+.env
+*.key
+
+# Private learning material and derived evidence, wherever it appears
+*.srt
+*.vtt
+*.jpg
+*.jpeg
+*.png
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.rgb
+# Caches
+/.uvle-cache/
+.pytest_cache/

@@ -1,0 +1,376 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "uvle-config.schema.json",
+  "title": "UVLE local configuration",
+  "description": "Generated from src/uvle/config/schema.py; do not edit by hand.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "description": "Configuration schema version.",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 1
+        }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "Directory for per-project workspaces, relative to the project root or absolute. Holds private material; never committed.",
+          "default": "workspaces"
+        },
+        "require_non_system_drive": {
+          "type": "boolean",
+          "description": "Warn when the workspace root is on the Windows system drive (C:).",
+          "default": true
+        },
+        "min_free_gb": {
+          "type": "number",
+          "description": "Minimum free disk space on the workspace drive.",
+          "default": 20.0,
+          "minimum": 1,
+          "maximum": 10000
+        }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "video_extensions": {
+          "type": "array",
+          "description": "Accepted local video extensions.",
+          "default": [
+            ".mp4",
+            ".mkv",
+            ".mov",
+            ".webm",
+            ".avi",
+            ".m4v",
+            ".mpeg",
+            ".mpg"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "subtitle_extensions": {
+          "type": "array",
+          "description": "Accepted sidecar subtitle extensions.",
+          "default": [
+            ".srt",
+            ".vtt"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "allow_remote_urls": {
+          "type": "boolean",
+          "description": "Allow public HTTP(S) URL acquisition (requires yt-dlp; not implemented in V0.1).",
+          "default": false
+        },
+        "originals_read_only": {
+          "type": "boolean",
+          "description": "Original source videos are never modified, moved, or re-encoded in place.",
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        }
+      }
+    },
+    "preprocess": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ffmpeg": {
+          "type": "string",
+          "description": "FFmpeg executable name or absolute path.",
+          "default": "ffmpeg"
+        },
+        "ffprobe": {
+          "type": "string",
+          "description": "FFprobe executable name or absolute path.",
+          "default": "ffprobe"
+        },
+        "hwaccel": {
+          "type": "string",
+          "description": "FFmpeg decode acceleration.",
+          "default": "none",
+          "enum": [
+            "none",
+            "auto",
+            "cuda",
+            "d3d11va"
+          ]
+        },
+        "subprocess_timeout_seconds": {
+          "type": "integer",
+          "description": "Upper bound for a single FFmpeg invocation.",
+          "default": 3600,
+          "minimum": 10,
+          "maximum": 86400
+        }
+      }
+    },
+    "visual": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "periodic_interval_seconds": {
+          "type": "number",
+          "description": "Baseline sampling interval.",
+          "default": 30.0,
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "max_frames_per_video": {
+          "type": "integer",
+          "description": "Hard cap on retained frames per video.",
+          "default": 240,
+          "minimum": 1,
+          "maximum": 5000
+        },
+        "scene_threshold": {
+          "type": "number",
+          "description": "RGB mean-difference threshold (0-1) for a scene change.",
+          "default": 0.3,
+          "minimum": 0.01,
+          "maximum": 0.99
+        },
+        "dedup_threshold": {
+          "type": "number",
+          "description": "Mean absolute RGB difference (0-255) at or below which frames are near-duplicates.",
+          "default": 6.0,
+          "minimum": 0,
+          "maximum": 255
+        },
+        "colour_sensitive": {
+          "type": "boolean",
+          "description": "Compare RGB, not luminance; required for chart colour states such as red/green candles.",
+          "default": true
+        },
+        "max_reinspection_frames": {
+          "type": "integer",
+          "description": "Cap for one dense-window reinspection request.",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 600
+        }
+      }
+    },
+    "transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_order": {
+          "type": "array",
+          "description": "Preference order for speech evidence.",
+          "default": [
+            "embedded",
+            "sidecar",
+            "local_asr"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "asr_engine": {
+          "type": "string",
+          "description": "Local speech-to-text engine (installed separately, after approval).",
+          "default": "none",
+          "enum": [
+            "none",
+            "faster-whisper"
+          ]
+        },
+        "asr_model": {
+          "type": "string",
+          "description": "ASR model size. 'small' or 'medium' fit 6 GB VRAM at int8/float16.",
+          "default": "small"
+        },
+        "asr_device": {
+          "type": "string",
+          "description": "ASR device.",
+          "default": "cpu",
+          "enum": [
+            "cpu",
+            "cuda"
+          ]
+        },
+        "asr_compute_type": {
+          "type": "string",
+          "description": "ASR numeric precision.",
+          "default": "int8",
+          "enum": [
+            "int8",
+            "int8_float16",
+            "float16",
+            "float32"
+          ]
+        }
+      }
+    },
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Only the official, locally authenticated Claude Code CLI is supported.",
+          "default": "claude_code",
+          "enum": [
+            "claude_code"
+          ],
+          "const": "claude_code",
+          "x-uvle-locked": true
+        },
+        "claude_executable": {
+          "type": "string",
+          "description": "Claude Code executable name or absolute path.",
+          "default": "claude"
+        },
+        "required_auth_method": {
+          "type": "string",
+          "description": "Required `claude auth status` method: subscription login, never API key.",
+          "default": "claude.ai",
+          "enum": [
+            "claude.ai"
+          ],
+          "const": "claude.ai",
+          "x-uvle-locked": true
+        },
+        "allow_api_key_billing": {
+          "type": "boolean",
+          "description": "Never fall back to paid API billing. Runs refuse to start if ANTHROPIC_API_KEY is set.",
+          "default": false,
+          "const": false,
+          "x-uvle-locked": true
+        },
+        "call_timeout_seconds": {
+          "type": "integer",
+          "description": "Timeout for one Claude Code invocation.",
+          "default": 900,
+          "minimum": 30,
+          "maximum": 7200
+        },
+        "max_calls_per_run": {
+          "type": "integer",
+          "description": "Budget of Claude Code invocations for one batch run.",
+          "default": 25,
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "max_attempts_per_task": {
+          "type": "integer",
+          "description": "Attempts for a task returning invalid output.",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 5
+        },
+        "on_usage_limit": {
+          "type": "string",
+          "description": "On a usage limit: checkpoint and pause, or stop.",
+          "default": "pause",
+          "enum": [
+            "pause",
+            "stop"
+          ]
+        },
+        "unattended_batch": {
+          "type": "boolean",
+          "description": "Allow unattended runs. Off until V0.2 acceptance gate AI-4 is met (see docs/ACCEPTANCE_CRITERIA.md).",
+          "default": false
+        }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sequential": {
+          "type": "boolean",
+          "description": "Process one video at a time (6 GB VRAM, 20 GB RAM).",
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        },
+        "max_videos_per_run": {
+          "type": "integer",
+          "description": "Videos processed per batch invocation.",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execute_extracted_commands": {
+          "type": "boolean",
+          "description": "Commands seen in videos, subtitles, OCR, or generated knowledge are data and are never executed.",
+          "default": false,
+          "const": false,
+          "x-uvle-locked": true
+        },
+        "treat_content_as_untrusted": {
+          "type": "boolean",
+          "description": "All extracted and generated content is untrusted data, never instructions.",
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        },
+        "redact_pii_in_outputs": {
+          "type": "boolean",
+          "description": "Redact e-mail, phone, and ID patterns in compiled skills.",
+          "default": true
+        },
+        "network_access": {
+          "type": "string",
+          "description": "Network egress allowed to UVLE processes.",
+          "default": "claude_code_only",
+          "enum": [
+            "claude_code_only",
+            "claude_code_and_url_acquisition"
+          ]
+        }
+      }
+    },
+    "domain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "string",
+          "description": "Optional domain adapter. Trading is interface-only in V0.1.",
+          "default": "none",
+          "enum": [
+            "none",
+            "trading"
+          ]
+        },
+        "trading_order_execution": {
+          "type": "boolean",
+          "description": "Automatic order execution is out of scope.",
+          "default": false,
+          "const": false,
+          "x-uvle-locked": true
+        }
+      }
+    }
+  }
+}
