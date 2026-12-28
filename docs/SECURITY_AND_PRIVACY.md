@@ -12,7 +12,7 @@ frames), derived knowledge, the Claude subscription session, and the integrity o
 | **Unintended API billing** | `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` in the environment take precedence over the subscription. `--bare` mode. Alternate provider variables. Accepting an "API credits" offer at a limit. | `uvle doctor` FAILs (and V0.2 runs refuse to start) if any are set. `--bare` is never used. Headless calls cannot answer prompts. `ai.allow_api_key_billing` and `ai.required_auth_method` are locked. |
 | **Credential exposure** | Logging environment variables, `claude auth status` output, or tokens | UVLE never reads, stores, or transmits Claude credentials or tokens. Doctor prints env vars as *set/unset* only, and from `auth status` keeps only `loggedIn`, `authMethod`, and `subscriptionType`. Tests assert a fake key and an e-mail never appear in output. |
 | **Usage-policy violation** | Automating unofficial endpoints or bypassing limits | Only the unmodified `claude` binary under the user's own login. Usage limits pause the batch; there is no rotation, no multi-account use, and no limit evasion. |
-| **Private material leakage** | Committing workspaces, absolute paths in exports, sharing skills that quote private content | `workspaces/`, `uvle.toml`, media, and models are git-ignored. Exports use `SRC-` IDs, not paths. Compiled skills redact e-mail, phone, and ID patterns (`security.redact_pii_in_outputs`). No push to remotes. |
+| **Private material leakage** | Committing workspaces, absolute paths in exports, sharing skills that quote private content | `workspaces/`, `uvle.toml`, media, and models are git-ignored. Exports use `SRC-` IDs, not paths. Compiled skills redact e-mail, phone, and ID patterns (`security.redact_pii_in_outputs`). Code-only pushes to the user's `origin`, only on explicit user request. |
 | **Source tampering** | A pipeline writing to the original video | Originals are opened read-only. SHA-256 is recorded at registration and re-checked before reinspection and resume (`sources.originals_read_only` is locked). |
 | **Malicious media** | Crafted files exploiting decoders | FFmpeg runs as the user with argv lists (no shell), timeouts, and output confined to the workspace. Keep FFmpeg updated. Do not process media from untrusted origins. |
 | **Supply chain** | Unpinned or unreviewed dependencies, vendor scripts | Zero runtime dependencies in V0.1. New dependencies need approval plus an exact version pin plus a DEPENDENCY_REPORT entry. Vendor code is never executed. Pins are verified by doctor. |
@@ -49,4 +49,6 @@ frames), derived knowledge, the Claude subscription session, and the integrity o
 * Keep `ANTHROPIC_API_KEY` unset in the user environment. Run `uvle doctor` before batches.
 * Keep vendor checkouts unmodified. Re-audit before moving pins.
 * Never paste credentials into `uvle.toml`. The schema has no field that accepts one.
-* Do not push this repository to a remote. If backup is needed, use a local or encrypted target.
+* Push only to the user's `origin` (GitHub, development tracking) and only when the user explicitly asks. The remote
+  may be public: audit tracked files and `.gitignore` before every commit. Private material is never committed; back it
+  up to a local or encrypted target instead.

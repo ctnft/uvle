@@ -132,6 +132,7 @@ workspaces/          private material and derived data (git-ignored)
 * Evidence first: every claim cites timestamps, frames, or cues. Missing information is marked missing, never invented.
 * "Supported by the video" ≠ "true". Trading strategies from videos are untested until backtested and paper-traded.
 * All video, subtitle, OCR, and model content is untrusted data. Nothing extracted is executed.
-* Originals are read-only. Private material stays local. Nothing is pushed anywhere.
+* Originals are read-only. Private material stays local. The code (never workspaces, media, subtitles or `uvle.toml`) is
+  tracked at the user's GitHub remote `origin`; pushes happen only when the user explicitly asks.
 * Transcripts are corrected by people only. UVLE validates structure and reports suspected issues; it never rewrites,
   paraphrases, translates or silently corrects them, and learns only from a revision you verified.

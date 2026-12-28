@@ -35,6 +35,12 @@ USAGE_LIMIT = re.compile(r"usage limit|rate limit|rate_limit|limit reached|limit
 AUTH_ERROR = re.compile(r"not logged in|please run /login|authentication|invalid api key|oauth", re.I)
 
 
+
+# Claude Code delivers ``--json-schema`` output through its own built-in ``StructuredOutput`` tool call. It is
+# the CLI's output channel, not a file, shell or network tool, and ``--tools Read`` does not remove it (ADR-022).
+OUTPUT_CHANNEL_TOOLS = frozenset({"StructuredOutput"})
+ALLOWED_MODEL_TOOLS = frozenset({"Read"}) | OUTPUT_CHANNEL_TOOLS
+
 class AIPolicyError(RuntimeError):
     """Refused for policy reasons (billing, auth, budget, supervision)."""
 

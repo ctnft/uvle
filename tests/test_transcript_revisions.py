@@ -11,7 +11,7 @@ from pathlib import Path
 from tests.support import TempProject, lesson_cues, make_lesson, needs_ffmpeg, write_srt
 from uvle.learning.legacy import assess_item
 from uvle.orchestration.pipeline import Pipeline, tools_from
-from uvle.orchestration.store import MIGRATIONS, ProjectStore, _split_sql
+from uvle.orchestration.store import MIGRATIONS, SCHEMA_VERSION, ProjectStore, _split_sql
 from uvle.sources.manager import SourceManager
 from uvle.transcript import revisions as rv
 from uvle.util.hashing import sha256_file
@@ -173,7 +173,7 @@ class MigrationTests(unittest.TestCase):
             conn.close()
             store = ProjectStore.open(path)
             try:
-                self.assertEqual(store.schema_version(), 3)
+                self.assertEqual(store.schema_version(), SCHEMA_VERSION)   # v3 backfill, then later migrations
                 revs = rv.revisions(store, "SRC-aaaaaaaaaaaa")
                 self.assertEqual([(r.revision, r.review_state) for r in revs], [(1, "REVISED"), (2, "RAW")])
                 self.assertEqual(rv.revision_cues(store, revs[1].id)[0]["text"], "halo")
@@ -182,12 +182,12 @@ class MigrationTests(unittest.TestCase):
 
 
 class LegacyFindingTests(unittest.TestCase):
-    OLD = {"CUE-x-a-0002": {"cue_id": "CUE-x-a-0002", "seq": 2, "text": "Banyak trader mengira itu hanya jabakan,"},
-           "CUE-x-a-0010": {"cue_id": "CUE-x-a-0010", "seq": 10, "text": "Kita bahas versi bulis dulu."},
-           "CUE-x-a-0042": {"cue_id": "CUE-x-a-0042", "seq": 42, "text": "Lalu atur porsi musindiri."},
-           "CUE-x-a-0044": {"cue_id": "CUE-x-a-0044", "seq": 44, "text": "Sampai jumpa di episode 92."}}
-    NEW = {2: {"seq": 2, "text": "Banyak trader mengira itu hanya jebakan,"}, 10: {"seq": 10, "text": "Kita bahas versi bulis dulu."},
-           42: {"seq": 42, "text": "Lalu atur porsi mu sendiri."}, 44: {"seq": 44, "text": "Sampai jumpa di episode 92."}}
+    OLD = {"CUE-x-a-0002": {"cue_id": "CUE-x-a-0002", "seq": 2, "text": "Banyak pembaca mengira itu hanya kesalahn,"},
+           "CUE-x-a-0010": {"cue_id": "CUE-x-a-0010", "seq": 10, "text": "Kita bahas versi lamma dulu."},
+           "CUE-x-a-0042": {"cue_id": "CUE-x-a-0042", "seq": 42, "text": "Lalu atur jadwal musindiri."},
+           "CUE-x-a-0044": {"cue_id": "CUE-x-a-0044", "seq": 44, "text": "Sampai jumpa di bab 7."}}
+    NEW = {2: {"seq": 2, "text": "Banyak pembaca mengira itu hanya kesalahan,"}, 10: {"seq": 10, "text": "Kita bahas versi lamma dulu."},
+           42: {"seq": 42, "text": "Lalu atur jadwal mu sendiri."}, 44: {"seq": 44, "text": "Sampai jumpa di bab 7."}}
 
     def item(self, cue, statement, visible, quote=None):
         d = {"category": "contradiction", "statement": statement, "evidence_ids": [cue, "FRM-x-t00000001"],
@@ -197,14 +197,14 @@ class LegacyFindingTests(unittest.TestCase):
         return assess_item(d, self.OLD, self.NEW)
 
     def test_outcomes(self):
-        self.assertEqual(self.item("CUE-x-a-0002", "The subtitle reads 'jabakan', caption 'jebakan'.",
-                                   "hanya jebakan, padahal")["outcome"], "resolved_by_human_revision")
-        self.assertEqual(self.item("CUE-x-a-0010", "The subtitle reads 'bulis'.", "Kita bahas versi bullish dulu.")
+        self.assertEqual(self.item("CUE-x-a-0002", "The subtitle reads 'kesalahn', caption 'kesalahan'.",
+                                   "hanya kesalahan, padahal")["outcome"], "resolved_by_human_revision")
+        self.assertEqual(self.item("CUE-x-a-0010", "The subtitle reads 'lamma'.", "Kita bahas versi lama dulu.")
                          ["outcome"], "still_present_in_source")
-        self.assertEqual(self.item("CUE-x-a-0042", "speech-recognition errors", "selalu atur porsimu sendiri.",
-                                   quote="Lalu atur porsi musindiri.")["outcome"], "partially_resolved")
-        self.assertEqual(self.item("CUE-x-a-0044", "The card shows EP.91 while the narration says 92.",
-                                   "EPISODE BERIKUTNYA | POLA SHARK | EP.91", quote="Sampai jumpa di episode 92.")
+        self.assertEqual(self.item("CUE-x-a-0042", "speech-recognition errors", "selalu atur jadwalmu sendiri.",
+                                   quote="Lalu atur jadwal musindiri.")["outcome"], "partially_resolved")
+        self.assertEqual(self.item("CUE-x-a-0044", "The card shows BAB 6 while the narration says 7.",
+                                   "BAB BERIKUTNYA | TOPIK A | BAB 6", quote="Sampai jumpa di bab 7.")
                          ["outcome"], "not_transcript_wording")
 
 

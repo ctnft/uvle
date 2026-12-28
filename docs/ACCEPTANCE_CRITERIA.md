@@ -14,7 +14,7 @@ Criteria are testable. "Auto" means it is covered by `python -m unittest discove
 | F-6 | `uvle doctor` reports all target components, never prints secrets or identity, exits non-zero on FAIL | Auto: `test_doctor.py`; manual run 0 failures | ✅ |
 | F-7 | Core records enforce provenance rules (source claims cite primary evidence, conflicts name counterparts, etc.) | Auto: `test_models.py` | ✅ |
 | F-8 | Trading separated from core, no execution surface, no "validated" strategy state | Auto: `test_trading_boundary.py` | ✅ |
-| F-9 | No third-party dependency installed. No vendor code executed. Nothing pushed. | `pip list`, `git remote -v` | ✅ |
+| F-9 | No third-party dependency installed. No vendor code executed. Nothing pushed without explicit user authorisation. | `pip list`, `git remote -v` | ✅ |
 | F-10 | Tests pass on Python 3.11, 3.12, 3.13 on Windows | manual | ✅ (45/45 each) |
 
 ## V0.2 — Evidence extraction and Claude Code spike

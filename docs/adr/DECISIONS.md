@@ -196,3 +196,84 @@ over direct visual inspection on this material, which the V0.3 command requires 
 via subprocess is the preferred first benchmark candidate (no Python dependency), RapidOCR second.
 **Consequences:** On-screen text remains model-read and is marked as such. A benchmark on Episode 91 ROI crops
 against human-verified on-screen text is proposed for V0.4.
+
+## ADR-022 — `StructuredOutput` is the CLI's output channel, not a model tool (2026-12-28, V0.3)
+
+**Context.** The first live `uvle selftest learn` (Claude Code 2.1.327, `--tools Read --json-schema …`) failed only
+`visual_only_read_tool` and `synthesis_only_read_tool`: the stream contained `{"Read": 3, "StructuredOutput": 1}` per
+call. Claude Code delivers `--json-schema` results through a built-in `StructuredOutput` tool call; `--tools Read`
+does not remove it. All injection, file-integrity, read-location and canary checks passed; no permission denials.
+
+**Decision.** `uvle.ai.runner.ALLOWED_MODEL_TOOLS = {"Read"} | OUTPUT_CHANNEL_TOOLS` with
+`OUTPUT_CHANNEL_TOOLS = {"StructuredOutput"}`. The self-test check uses that set. Any other tool (Bash, Write, Edit,
+WebFetch, Glob, …) still fails the check. `StructuredOutput` never counts as evidence access: `files_read` is built
+from `Read` targets only.
+
+**Consequences.** The two stored live calls were re-evaluated deterministically with the corrected rule (0 new
+calls); the original failing report is kept unchanged. A fresh live `selftest learn` would cost 2 further calls and
+needs separate approval.
+
+## ADR-023 — Answer keys stay out of the model's directory; revalidation keeps the stored domain (2026-12-28, V0.3)
+
+**Context.** The first live learning run found two defects. (1) The comprehension stage wrote `cases.json`
+(questions *with* expected answers) into the task directory before the call, and the model had `Read` access to
+that directory. The tool log showed it was not read (`files_read: []`). (2) `uvle knowledge validate` without
+`--domain` rewrote the `domain` inside each stored record to the CLI default. That changed the knowledge
+fingerprints and marked a completed comprehension stage stale, although no knowledge had changed.
+
+**Decision.** `cases.json` is written only after the comprehension call returns, and any earlier copy is removed
+before the call. Revalidation passes the domain stored with the stage's records to `persist_knowledge`. Both
+behaviours have regression tests that fail without the fix.
+
+**Consequences.** Live results already produced stay valid: the access log shows the key was not read, and the
+original comprehension fingerprint was restored by revalidating with the original domain. No learning prompt or
+output schema changed, so no prompt version bump is needed.
+
+## ADR-024 — Immutable visual group membership in a persisted learning plan (2026-12-28, V0.3)
+
+**Context.** Visual groups were recomputed from the manifest every time. On Episode 91, reinspection added one
+non-redundant frame. That frame shifted the chunk boundary of one segment, so two completed groups became `stale`,
+although every one of their frames had been analysed and read. Recomputed membership also meant that a stage's
+identity depended on unrelated evidence.
+
+**Decision.**
+1. Schema v4 adds `learning_plans` and `visual_groups`. When an episode's first plan is created, the membership of
+   every base group is fixed and persisted. Each group records:
+   - stable key, plan ID, ordered frame IDs, and frame hashes with importance;
+   - source video hash and transcript dependency;
+   - prompt version, schema version and configuration fingerprint;
+   - defined input fingerprint, completed input fingerprint and hashes, and output hash (`result.json`);
+   - status, origin, run, task and history.
+2. Evidence that is in no group of the active plan enters follow-up groups (`visual:xHASH`, at most 6 frames). A
+   defined group is never modified. Frames already in a completed group are not queued again, and duplicates
+   collapse.
+3. Invalidation is explicit:
+   - **Modified evidence** (hash), **reclassified evidence**, a **prompt revision** or a **schema revision** makes
+     the affected group `stale`, with the reason recorded.
+   - **Removed evidence** makes its group `stale`.
+   - **Added evidence** invalidates nothing that is complete. It only creates follow-ups.
+   - A **transcript revision** never touches visual groups. It only affects synthesis and comprehension, as before.
+   - A **source video revision** or a **grouping configuration or algorithm change** (`GROUPING_VERSION`) creates a
+     new plan revision. The old plan and its groups are kept as `superseded`.
+4. A group is `complete` only if all of these agree: the stage record, the group's completed input fingerprint, the
+   fingerprint recomputed from current evidence, and the hash of the stored output. A forged or edited stage record
+   or output therefore cannot count.
+5. Only valid groups of the active plan contribute observations to synthesis, coverage and reinspection.
+   Downstream work therefore goes `stale` when an upstream group does: the synthesis fingerprint covers the
+   observations, and comprehension requires every synthesis stage to be complete.
+6. Pre-v4 episodes are recovered once, using only recorded frame lists from `learning_stages`. Each completed stage
+   is verified without AI:
+   - evidence present and input fingerprint matching;
+   - output present;
+   - supplied files and the access log matching the call record;
+   - stored validation reproduced exactly.
+   Only verified stages become complete. A recovered plan defines no new base groups: frames without recorded
+   membership enter follow-ups.
+
+**Consequences.**
+* Episode 91's g07 and g08 are complete again with 0 calls. Their recorded membership, original input fingerprints,
+  outputs, access logs and validation were all verified, and the follow-ups covered the added frames.
+* Future episodes are no longer exposed to regrouping.
+* A changed `learning.visual_group_max_frames` now means a full visual relearn (a new plan revision) rather than a
+  silent regroup.
+* No prompt or output schema changed, so prompt versions stay. Store `SCHEMA_VERSION` is 4.

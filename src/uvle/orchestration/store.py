@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -338,6 +338,50 @@ MIGRATIONS: dict[int, str] = {
         knowledge_fingerprint TEXT NOT NULL,
         created_at TEXT NOT NULL
     );
+    """,
+    4: """
+    CREATE TABLE learning_plans (
+        id TEXT PRIMARY KEY,                       -- PLN-<src12>-r<revision>
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,                 -- 1, 2, ... per episode; a new one only on a plan revision
+        source_video_sha256 TEXT NOT NULL,
+        config_fingerprint TEXT NOT NULL,          -- grouping algorithm + grouping configuration
+        config_json TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK (origin IN ('planned', 'recovered')),
+        status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
+        reason TEXT NOT NULL DEFAULT '',
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        superseded_at TEXT,
+        UNIQUE (episode_id, revision)
+    );
+    CREATE TABLE visual_groups (
+        plan_id TEXT NOT NULL REFERENCES learning_plans(id) ON DELETE CASCADE,
+        stage_key TEXT NOT NULL,                   -- stable group ID: visual:g01, visual:r2g01, visual:x<hash>
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('base', 'followup')),
+        seq INTEGER NOT NULL,
+        frame_ids_json TEXT NOT NULL,              -- ordered membership; never rewritten once defined
+        frame_hashes_json TEXT NOT NULL,           -- [[frame_id, sha256, importance]] at definition
+        source_video_sha256 TEXT NOT NULL,
+        transcript_dependency TEXT NOT NULL,       -- 'none': visual passes never see the transcript
+        prompt_version TEXT NOT NULL,
+        schema_version TEXT NOT NULL,
+        config_fingerprint TEXT NOT NULL,
+        defined_fingerprint TEXT NOT NULL,         -- input fingerprint when the group was defined
+        input_fingerprint TEXT,                    -- input fingerprint of the completed output
+        input_hashes_json TEXT,                    -- [[frame_id, sha256, importance]] of the completed output
+        output_fingerprint TEXT,                   -- sha256 of result.json of the completed output
+        status TEXT NOT NULL CHECK (status IN ('defined', 'complete')),
+        origin TEXT NOT NULL CHECK (origin IN ('planned', 'recovered', 'followup')),
+        run_id INTEGER,
+        task_id TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        PRIMARY KEY (plan_id, stage_key)
+    );
+    CREATE INDEX idx_visual_groups_episode ON visual_groups(episode_id, kind, seq);
     """,
 }
 

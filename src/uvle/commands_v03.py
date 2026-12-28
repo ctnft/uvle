@@ -128,6 +128,10 @@ def _engine(ws, args):
 def _stage_lines(state: dict) -> list[str]:
     t = state["transcript"]
     lines = [f"{state['episode']}  domain={state['domain']}  transcript rev {t['revision']} ({t['review_state']})"]
+    if state.get("plan"):
+        pl = state["plan"]
+        lines.append(f"  learning plan {pl['id']} (revision {pl['revision']}, {pl['origin']}, {pl['created_at']}); "
+                     f"visual group membership is fixed")
     for s in state["stages"]:
         lines.append(f"  {s['key']:18} passes {s['passes']:12} {s['status']:9}"
                      + (f"  {s['note'][:110]}" if s["note"] else ""))

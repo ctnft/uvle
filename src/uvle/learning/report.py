@@ -67,6 +67,13 @@ def build(engine: LearningEngine) -> str:
     out += ["", "## 3. Learning stages", "", "| Stage | Passes | Status | Note |", "|---|---|---|---|"]
     out += [f"| {s['key']} | {s['passes']} | {s['status']} | {_md(s['note'], 160)} |" for s in status["stages"]]
     out += ["", f"Learning complete: **{status['learning_complete']}**."]
+    out += ["", "This means the technical pipeline is complete: every stage is valid and CRITICAL evidence is "
+                "covered. It is not demonstrated comprehension: open comprehension answers need human review "
+                "(section 7)."]
+    if status.get("plan"):
+        pl = status["plan"]
+        out += [f"Learning plan `{pl['id']}` (revision {pl['revision']}, {pl['origin']}); visual group membership "
+                "is fixed (ADR-024)."]
     out += [f"- {_md(r, 200)}" for r in status["incomplete_because"]]
     cov = status["coverage"]
     out += ["", "## 4. Evidence coverage", "",

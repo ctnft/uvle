@@ -34,7 +34,8 @@ changing behaviour. CLI reference: README.md.
 6. **`uvle.core` and pipeline packages must not import `uvle.domains`.** No order-execution code anywhere.
 7. **Never invent evidence.** Missing data is recorded as a gap. Claims need evidence IDs that exist.
 8. Every subprocess: argv list (no `shell=True`), explicit timeout, UTF-8 decoding with `errors="replace"`.
-9. Do not commit `workspaces/`, `uvle.toml`, media, or models. **Do not push to any remote.**
+9. Do not commit `workspaces/`, `uvle.toml`, media, or models. **Push only to `origin` (github.com/ctnft/uvle) and only
+   when the user explicitly asks in that turn.** The remote may be public: audit tracked files before committing.
 10. Locked config fields are invariants. Do not unlock them to make something work.
 11. Record architectural decisions in docs/adr/DECISIONS.md. Report failing tests and uncertainties plainly.
 12. **`ai.unattended_batch` stays `false`.** Passing AI-4 does not enable it; that needs separate user approval.

@@ -20,4 +20,4 @@ until the previous gate passes and the operator approves.
 * Every new dependency is approved first, then pinned exactly with hashes, then recorded in DEPENDENCY_REPORT.md.
 * Every architectural decision gets an ADR entry.
 * Every implemented behaviour gets tests. Real-FFmpeg tests use synthetic `lavfi` media, never private videos.
-* No push to any remote.
+* No push without explicit user authorisation (remote `origin`, see SECURITY_AND_PRIVACY.md).

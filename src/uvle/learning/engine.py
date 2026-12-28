@@ -8,7 +8,9 @@ Stages (each persisted in ``learning_stages`` with an input fingerprint):
   synthesis:sNN    passes 1,4-8 one manifest segment: verified transcript + accepted observations
   comprehension    pass 9      answers synthetic cases from the knowledge records only
 
-A completed stage is reused only if its fingerprint still matches; a mismatch (e.g. a new transcript
+Visual group membership is fixed when the learning plan is created and persisted in ``visual_groups``
+(ADR-024): evidence added later (reinspection, re-selection) enters follow-up groups and never changes a
+defined group. A completed stage is reused only if its fingerprint still matches; a mismatch (e.g. a new transcript
 revision) makes it ``stale`` and it reruns. Visual stages do not depend on the transcript, so a
 transcript revision never reruns them. Every call goes through :class:`ClaudeCodeRunner` (budget,
 preflight, ledger). A usage limit pauses; ``uvle learn resume`` continues from the last checkpoint.
@@ -17,6 +19,7 @@ preflight, ledger). A usage limit pauses; ``uvle learn resume`` continues from t
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +30,7 @@ from ..ai.runner import BudgetExceeded, CallResult, ClaudeCodeRunner
 from ..orchestration.pipeline import Pipeline
 from ..orchestration.store import now
 from ..transcript import revisions as rv
-from ..util.hashing import fingerprint
+from ..util.hashing import fingerprint, sha256_file
 from ..util.redact import redact
 from ..visual.reinspect import Reinspector, RequestError
 from ..workspace import Workspace
@@ -37,6 +40,8 @@ from .records import (ANSWERS_PROMPT_VERSION, ANSWERS_SCHEMA, KNOWLEDGE_SCHEMA_V
 from .validate import evidence_index, validate_synthesis, validate_visual
 
 FOLLOWUP_GROUP = 6
+GROUPING_VERSION = 1               # base-group chunking algorithm; changing it is a learning-plan revision
+_LEGACY_BASE_KEY = re.compile(r"^visual:g(\d+)$")
 ACTIVE_KNOWLEDGE = ("supported", "flagged")
 
 
@@ -109,18 +114,183 @@ class LearningEngine:
                 "previous_frame": f.get("previous_frame"), "next_frame": f.get("next_frame"),
                 "width": f.get("width"), "height": f.get("height")}
 
-    def visual_groups(self) -> list[list[str]]:
+    # -- learning plan: immutable visual group membership (ADR-024) --------------------------------------
+    def _plan_config(self) -> dict:
+        return {"grouping_version": GROUPING_VERSION,
+                "visual_group_max_frames": self.cfg.get("learning", "visual_group_max_frames")}
+
+    def _schema_version(self) -> str:
+        return fingerprint(VISUAL_SCHEMA)[:12]
+
+    def _hashes(self, frame_ids: list[str]) -> list[list]:
+        out = []
+        for fid in frame_ids:
+            if fid in self.frames:
+                e = self._frame_entry(fid)
+                out.append([fid, e["_sha"], e["importance"]])
+            else:
+                out.append([fid, None, None])
+        return out
+
+    def _fresh_groups(self, exclude: set[str] = frozenset()) -> list[list[str]]:
+        """Balanced chronological chunks of the non-redundant frames of each segment (grouping version 1)."""
         limit = self.cfg.get("learning", "visual_group_max_frames")
         groups: list[list[str]] = []
         for seg in self.manifest["segments"]:
-            ids = [fid for fid in seg["frame_ids"] if self.importance.get(fid, ("",))[0] != "REDUNDANT"]
+            ids = [fid for fid in seg["frame_ids"] if fid in self.frames and fid not in exclude
+                   and self.importance.get(fid, ("",))[0] != "REDUNDANT"]
             ids.sort(key=lambda i: self.frames[i]["ms"])
             if not ids:
                 continue
             n = -(-len(ids) // limit)
-            size = -(-len(ids) // n)                  # balanced chronological chunks
+            size = -(-len(ids) // n)
             groups += [ids[i:i + size] for i in range(0, len(ids), size)]
         return groups
+
+    def active_plan(self) -> dict:
+        """The episode's active learning plan, created (or recovered from pre-v4 stage records) on first use.
+        A new plan revision is created only when the source video or the grouping configuration changes."""
+        cfg = self._plan_config()
+        cfg_fp = fingerprint(cfg)
+        row = self.store.one("SELECT * FROM learning_plans WHERE episode_id=? AND status='active'", (self.episode_id,))
+        reason = ""
+        if row is not None:
+            if row["source_video_sha256"] != self.episode["sha256"]:
+                reason = "source revision: the video changed"
+            elif row["config_fingerprint"] != cfg_fp:
+                reason = "learning plan revision: grouping configuration or algorithm changed"
+            else:
+                return dict(row)
+        last = self.store.one("SELECT MAX(revision) FROM learning_plans WHERE episode_id=?", (self.episode_id,))[0]
+        return self._create_plan((last or 0) + 1, reason, cfg, cfg_fp, row)
+
+    def _create_plan(self, revision: int, reason: str, cfg: dict, cfg_fp: str, old: Any) -> dict:
+        plan_id = f"PLN-{self.short}-r{revision}"
+        prefix = "visual:g" if revision == 1 else f"visual:r{revision}g"
+        recovered = self._legacy_stage_rows() if revision == 1 else {"base": [], "followup": []}
+        assigned = {f for r in recovered["base"] + recovered["followup"] for f in r["frame_ids"]}
+        planned = []
+        if not recovered["base"]:
+            # A recovered plan defines no new base groups: frames without recorded membership (added later, or
+            # never reached by an interrupted pre-v4 run) are not known to belong to the original plan, so they
+            # enter follow-up groups like any other added evidence.
+            for seq, ids in enumerate(self._fresh_groups(exclude=assigned), 1):
+                planned.append((f"{prefix}{seq:02d}", seq, ids))
+        origin = "recovered" if recovered["base"] or recovered["followup"] else "planned"
+        stamp = now()
+        with self.store.transaction():
+            if old is not None:
+                self.store.conn.execute("UPDATE learning_plans SET status='superseded', superseded_at=? WHERE id=?",
+                                        (stamp, old["id"]))
+            self.store.conn.execute(
+                "INSERT INTO learning_plans(id, episode_id, revision, source_video_sha256, config_fingerprint, "
+                "config_json, origin, status, reason, detail_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (plan_id, self.episode_id, revision, self.episode["sha256"], cfg_fp, json.dumps(cfg), origin,
+                 "active", reason, json.dumps({"recovered_base": len(recovered["base"]),
+                                               "recovered_followups": len(recovered["followup"]),
+                                               "planned_base": len(planned)}), stamp))
+            for r in recovered["base"] + recovered["followup"]:
+                self._insert_recovered_group(plan_id, r)
+            for key, n, ids in planned:
+                self._insert_group(plan_id, key, "base", n, ids, "planned")
+        return dict(self.store.one("SELECT * FROM learning_plans WHERE id=?", (plan_id,)))
+
+    def _insert_group(self, plan_id: str, key: str, kind: str, seq: int, ids: list[str], origin: str,
+                      detail: dict | None = None) -> None:
+        missing = [f for f in ids if f not in self.frames]
+        self.store.conn.execute(
+            "INSERT INTO visual_groups(plan_id, stage_key, episode_id, kind, seq, frame_ids_json, frame_hashes_json, "
+            "source_video_sha256, transcript_dependency, prompt_version, schema_version, config_fingerprint, "
+            "defined_fingerprint, status, origin, detail_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (plan_id, key, self.episode_id, kind, seq, json.dumps(ids), json.dumps(self._hashes(ids)),
+             self.episode["sha256"], "none", VISUAL_PROMPT_VERSION, self._schema_version(),
+             fingerprint({"min_chars": self.cfg.get("learning", "min_observation_chars"),
+                          "task_image": self.cfg.get("ai", "task_image")}),
+             "" if missing else self._visual_fp(ids), "defined", origin, json.dumps(detail or {}), now()))
+
+    # -- recovery of pre-v4 stage records (no membership is invented: only recorded frame lists are used) --------
+    def _legacy_stage_rows(self) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {"base": [], "followup": []}
+        for row in self.store.query("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key LIKE 'visual:%' "
+                                    "ORDER BY stage_key", (self.episode_id,)):
+            ids = json.loads(row["detail_json"]).get("frame_ids")
+            if not isinstance(ids, list) or not ids:
+                continue                            # no recorded membership: not recoverable, frames get regrouped
+            m = _LEGACY_BASE_KEY.match(row["stage_key"])
+            kind = "base" if m else "followup" if row["stage_key"].startswith("visual:x") else None
+            if kind is None:
+                continue
+            out[kind].append({"row": dict(row), "kind": kind, "seq": int(m.group(1)) if m else len(out[kind]) + 1,
+                              "frame_ids": [str(f) for f in ids]})
+        return out
+
+    def verify_recorded_output(self, row: dict, frame_ids: list[str]) -> dict:
+        """Independent check of a completed visual stage against its recorded inputs (no AI): the input
+        fingerprint, the stored files, the logged file access and the stored validation must all agree."""
+        checks: dict[str, Any] = {}
+        missing = [f for f in frame_ids if f not in self.frames]
+        checks["evidence_present"] = not missing
+        checks["input_fingerprint_matches"] = bool(not missing and row.get("fingerprint")
+                                                   and self._visual_fp(frame_ids) == row["fingerprint"])
+        result = self.ws.resolve(row["result_path"]) if row.get("result_path") else None
+        checks["output_present"] = bool(result and result.is_file())
+        detail = json.loads(row.get("detail_json") or "{}")
+        info: dict[str, Any] = {"missing_frames": missing}
+        if checks["output_present"] and not missing:
+            task_dir = result.parent
+            output = json.loads(result.read_text(encoding="utf-8"))
+            stored = self._load(row["result_path"], "validation.json") or {}
+            calls = sorted(task_dir.glob("call-*.json"), key=lambda p: int(p.stem.split("-")[1]))
+            last = json.loads(calls[-1].read_text(encoding="utf-8")) if calls else {}
+            supplied = {e["id"]: e for e in (self._frame_entry(f) for f in frame_ids)}
+            checks["supplied_files_match"] = detail.get("supplied") == {k: v["file"] for k, v in supplied.items()}
+            checks["access_log_matches"] = (last.get("outcome") == "complete" and last.get("files_read") is not None
+                                            and last.get("files_read") == detail.get("files_read"))
+            again = validate_visual(output, supplied, detail.get("files_read"),
+                                    self.cfg.get("learning", "min_observation_chars"))
+            checks["validation_reproduces"] = (again["accepted"] == stored.get("accepted")
+                                               and again["rejected"] == stored.get("rejected"))
+            read = set(detail.get("files_read") or [])
+            info |= {"accepted_observations": len(again["accepted"]),
+                     "frames_read": sum(1 for v in supplied.values() if v["file"] in read),
+                     "frames_supplied": len(supplied),
+                     "output_sha256": sha256_file(result)}
+        else:
+            checks |= {"supplied_files_match": False, "access_log_matches": False, "validation_reproduces": False}
+        checks["stage_complete"] = row.get("status") == "complete"
+        return {"verified": all(checks.values()), "checks": checks, **info}
+
+    def _insert_recovered_group(self, plan_id: str, r: dict) -> None:
+        row, ids = r["row"], r["frame_ids"]
+        result = self.verify_recorded_output(row, ids)
+        detail = {"recovery": {"source": "learning_stages (pre-v4)", "recorded_fingerprint": row["fingerprint"],
+                               "recorded_updated_at": row["updated_at"], **result,
+                               "note": "frame hashes captured at recovery; equal to the original ones because the "
+                                       "recorded input fingerprint (which covers them) still matches"}}
+        self._insert_group(plan_id, row["stage_key"], r["kind"], r["seq"], ids, "recovered", detail)
+        self.store.conn.execute("UPDATE visual_groups SET defined_fingerprint=? WHERE plan_id=? AND stage_key=?",
+                                (row["fingerprint"] or "", plan_id, row["stage_key"]))
+        if not result["verified"]:
+            return                                   # stays 'defined': the stage reruns, nothing is forced
+        task = self.store.one("SELECT prompt_version, schema_version FROM ai_tasks WHERE id=?", (row["task_id"],))
+        run = self.store.one("SELECT run_id FROM ai_calls WHERE task_id=? ORDER BY id DESC LIMIT 1", (row["task_id"],))
+        self.store.conn.execute(
+            "UPDATE visual_groups SET status='complete', input_fingerprint=?, input_hashes_json=?, output_fingerprint=?, "
+            "prompt_version=?, schema_version=?, run_id=?, task_id=?, completed_at=? WHERE plan_id=? AND stage_key=?",
+            (row["fingerprint"], json.dumps(self._hashes(ids)), result["output_sha256"],
+             task["prompt_version"] if task else VISUAL_PROMPT_VERSION,
+             task["schema_version"] if task else self._schema_version(), run["run_id"] if run else None,
+             row["task_id"], row["updated_at"], plan_id, row["stage_key"]))
+
+    # -- planning ---------------------------------------------------------------------------------------------
+    def group_rows(self) -> list[dict]:
+        plan = self.active_plan()
+        return [dict(r) for r in self.store.query(
+            "SELECT * FROM visual_groups WHERE plan_id=? ORDER BY CASE kind WHEN 'base' THEN 0 ELSE 1 END, seq, "
+            "stage_key", (plan["id"],))]
+
+    def visual_groups(self) -> list[list[str]]:
+        return [json.loads(g["frame_ids_json"]) for g in self.group_rows() if g["kind"] == "base"]
 
     def _visual_fp(self, frame_ids: list[str]) -> str:
         entries = [self._frame_entry(f) for f in frame_ids]
@@ -128,17 +298,73 @@ class LearningEngine:
                             "frames": [(e["id"], e["_sha"], e["importance"]) for e in entries],
                             "min_chars": self.cfg.get("learning", "min_observation_chars")})
 
+    def visual_stages(self) -> list[Stage]:
+        """Defined groups of the active plan (fixed membership), then follow-ups for evidence not in any group."""
+        rows = self.group_rows()
+        stages, assigned = [], set()
+        for g in rows:
+            ids = json.loads(g["frame_ids_json"])
+            assigned |= set(ids)
+            missing = [f for f in ids if f not in self.frames]
+            st = Stage(g["stage_key"], "visual", "2,3", False, "" if missing else self._visual_fp(ids),
+                       {"frame_ids": ids, "plan_id": g["plan_id"], "group_kind": g["kind"],
+                        **({"followup": True} if g["kind"] == "followup" else {})})
+            st.status, st.note = self._group_status(st, g, missing)
+            stages.append(st)
+        new = sorted((f for f in self.frames if f not in assigned
+                      and self.importance.get(f, ("",))[0] != "REDUNDANT"), key=lambda i: self.frames[i]["ms"])
+        for i in range(0, len(new), FOLLOWUP_GROUP):
+            ids = new[i:i + FOLLOWUP_GROUP]
+            st = Stage(f"visual:x{fingerprint(ids)[:6]}", "visual", "2,3", False, self._visual_fp(ids),
+                       {"frame_ids": ids, "plan_id": rows[0]["plan_id"] if rows else self.active_plan()["id"],
+                        "group_kind": "followup", "followup": True, "unregistered": True})
+            st.status, st.note = "pending", "evidence added after the plan was defined"
+            stages.append(st)
+        return stages
+
+    def _group_status(self, st: Stage, g: dict, missing: list[str]) -> tuple[str, str]:
+        if missing:
+            return "stale", f"evidence removed: {len(missing)} frame(s) of this group are no longer in the manifest"
+        row = self.store.one("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key=?",
+                             (self.episode_id, st.key))
+        if row is None:
+            return "pending", ""
+        if row["status"] != "complete":
+            return row["status"], json.loads(row["detail_json"]).get("error", "")
+        if g["status"] != "complete" or not g["output_fingerprint"] or not g["input_fingerprint"]:
+            return "stale", "no verified completion is recorded for this group definition"
+        result = self.ws.resolve(row["result_path"]) if row["result_path"] else None
+        if result is None or not result.is_file():
+            return "stale", "stored output missing"
+        if sha256_file(result) != g["output_fingerprint"]:
+            return "stale", "stored output changed since completion"
+        if row["fingerprint"] != g["input_fingerprint"]:
+            return "stale", "stage record does not match the group's completed input"
+        if st.fingerprint == g["input_fingerprint"]:
+            return "complete", ""
+        return "stale", self._invalidation_reason(g)
+
+    def _invalidation_reason(self, g: dict) -> str:
+        reasons = []
+        if g["prompt_version"] != VISUAL_PROMPT_VERSION:
+            reasons.append(f"prompt revision ({g['prompt_version']} -> {VISUAL_PROMPT_VERSION})")
+        if g["schema_version"] != self._schema_version():
+            reasons.append("schema revision")
+        before = {h[0]: h for h in json.loads(g["input_hashes_json"] or "[]")}
+        now_h = {h[0]: h for h in self._hashes(json.loads(g["frame_ids_json"]))}
+        modified = [f for f in now_h if before.get(f, [f, None, None])[1] != now_h[f][1]]
+        reclassified = [f for f in now_h if before.get(f, [f, None, None])[2] != now_h[f][2] and f not in modified]
+        if modified:
+            reasons.append(f"evidence modified: {len(modified)} frame(s)")
+        if reclassified:
+            reasons.append(f"evidence reclassified: {len(reclassified)} frame(s)")
+        return "; ".join(reasons) or "configuration changed"
+
+    def valid_visual_keys(self) -> set[str]:
+        return {s.key for s in self.visual_stages() if s.status == "complete"}
+
     def plan(self) -> list[Stage]:
-        stages = []
-        for n, group in enumerate(self.visual_groups(), 1):
-            stages.append(Stage(f"visual:g{n:02d}", "visual", "2,3", False, self._visual_fp(group),
-                                {"frame_ids": group}))
-        for row in self.store.query("SELECT stage_key, detail_json FROM learning_stages WHERE episode_id=? AND "
-                                    "stage_key LIKE 'visual:x%' ORDER BY stage_key", (self.episode_id,)):
-            ids = [f for f in json.loads(row["detail_json"]).get("frame_ids", []) if f in self.frames]
-            if ids:
-                stages.append(Stage(row["stage_key"], "visual", "2,3", False, self._visual_fp(ids), {"frame_ids": ids,
-                                                                                                    "followup": True}))
+        stages = self.visual_stages()
         ready, why = self.transcript_ready()
         for seg in self.manifest["segments"]:
             key = f"synthesis:s{seg['seq']:02d}"
@@ -152,8 +378,11 @@ class LearningEngine:
             comp.status, comp.note = "blocked", why
         stages.append(comp)
         for st in stages:
-            if st.status != "blocked":
+            if st.kind != "visual" and st.status != "blocked":
                 st.status, st.note = self._stored_status(st)
+        upstream = [s.key for s in stages if s.kind == "synthesis" and s.status != "complete"]
+        if comp.status == "complete" and upstream:      # downstream dependency: answers rest on the synthesis
+            comp.status, comp.note = "stale", f"upstream not complete: {', '.join(upstream)}"
         return stages
 
     def _stored_status(self, st: Stage) -> tuple[str, str]:
@@ -214,10 +443,13 @@ class LearningEngine:
     def accepted_observations(self) -> dict[str, dict]:
         """Latest accepted observation per frame from complete visual stages (follow-ups win)."""
         result: dict[str, dict] = {}
+        valid = self.valid_visual_keys()               # stale or superseded groups contribute nothing
         rows = self.store.query("SELECT stage_key, result_path, detail_json FROM learning_stages WHERE episode_id=? AND "
                                 "stage_key LIKE 'visual:%' AND status='complete' ORDER BY "
                                 "CASE WHEN stage_key LIKE 'visual:x%' THEN 1 ELSE 0 END, stage_key", (self.episode_id,))
         for row in rows:
+            if row["stage_key"] not in valid:
+                continue
             validation = self._load(row["result_path"], "validation.json")
             for obs in (validation or {}).get("accepted", []):
                 if obs["frame_id"] in self.frames:
@@ -349,7 +581,38 @@ class LearningEngine:
                  json.dumps(merged, ensure_ascii=False, default=str), now()))
 
     # -- stage execution ---------------------------------------------------------------------------------
+    def _prepare_group(self, st: Stage) -> None:
+        """Register a follow-up group before its first call; a re-run clears the previous completion (kept in
+        the group's history) so a failed attempt can never leave the group marked complete."""
+        plan_id = st.payload.get("plan_id") or self.active_plan()["id"]
+        with self.store.transaction():
+            g = self.store.one("SELECT * FROM visual_groups WHERE plan_id=? AND stage_key=?", (plan_id, st.key))
+            if g is None:
+                seq = self.store.one("SELECT COALESCE(MAX(seq), 0) + 1 FROM visual_groups WHERE plan_id=? AND "
+                                     "kind='followup'", (plan_id,))[0]
+                self._insert_group(plan_id, st.key, "followup", seq, st.payload["frame_ids"], "followup")
+                return
+            if g["status"] == "complete":
+                detail = json.loads(g["detail_json"])
+                detail.setdefault("previous_completions", []).append(
+                    {k: g[k] for k in ("input_fingerprint", "output_fingerprint", "task_id", "run_id", "completed_at")})
+                self.store.conn.execute(
+                    "UPDATE visual_groups SET status='defined', input_fingerprint=NULL, input_hashes_json=NULL, "
+                    "output_fingerprint=NULL, completed_at=NULL, detail_json=? WHERE plan_id=? AND stage_key=?",
+                    (json.dumps(detail), plan_id, st.key))
+
+    def _complete_group(self, st: Stage, result: Path, run_id: int, task_id: str) -> None:
+        plan_id = st.payload.get("plan_id") or self.active_plan()["id"]
+        with self.store.transaction():
+            self.store.conn.execute(
+                "UPDATE visual_groups SET status='complete', input_fingerprint=?, input_hashes_json=?, "
+                "output_fingerprint=?, prompt_version=?, schema_version=?, run_id=?, task_id=?, completed_at=? "
+                "WHERE plan_id=? AND stage_key=?",
+                (st.fingerprint, json.dumps(self._hashes(st.payload["frame_ids"])), sha256_file(result),
+                 VISUAL_PROMPT_VERSION, self._schema_version(), run_id, task_id, now(), plan_id, st.key))
+
     def run_visual(self, st: Stage, runner: ClaudeCodeRunner, run_id: int) -> str:
+        self._prepare_group(st)
         task_id, task_dir, prompt, supplied = self.visual_package(st)
         call, status = self._call(runner, run_id, st.key, task_id, task_dir, prompt, VISUAL_SCHEMA, "learn_visual",
                                   st.fingerprint, VISUAL_PROMPT_VERSION, False)
@@ -366,6 +629,7 @@ class LearningEngine:
                    "reinspection_requests": call.structured.get("reinspection_requests", [])}
         self._set_stage(st.key, "visual", "complete", st.fingerprint, False,
                         result_path=self.ws.relative(task_dir / "result.json"), detail=detail)
+        self._complete_group(st, task_dir / "result.json", run_id, task_id)
         return "complete"
 
     def run_synthesis(self, st: Stage, runner: ClaudeCodeRunner, run_id: int) -> str:
@@ -393,8 +657,10 @@ class LearningEngine:
                                                            "statement": " ".join(rec["statement"].split()).casefold(),
                                                            "evidence": sorted(rec["evidence_ids"])})[:10])
 
-    def persist_knowledge(self, key: str, output: dict, validation: dict, index: dict, task_id: str) -> list[str]:
+    def persist_knowledge(self, key: str, output: dict, validation: dict, index: dict, task_id: str,
+                          domain: str | None = None) -> list[str]:
         rev = self.revision
+        domain = domain or self.domain
         local_to_id = {r["local_id"]: self.knowledge_id(key, r) for r in output.get("records", [])}
         stamp, ids = now(), []
         with self.store.transaction():
@@ -403,7 +669,7 @@ class LearningEngine:
                 ids.append(kid)
                 deps = [local_to_id.get(d, d) for d in rec.get("depends_on", []) or []]
                 status = v["status"]
-                full = {"schema": KNOWLEDGE_SCHEMA_VERSION, "knowledge_id": kid, "domain": self.domain,
+                full = {"schema": KNOWLEDGE_SCHEMA_VERSION, "knowledge_id": kid, "domain": domain,
                         "source_episode": self.episode_id, "source_video_sha256": self.episode["sha256"],
                         "transcript_revision": {"number": rev.revision, "sha256": rev.sha256,
                                                 "review_state": rev.review_state},
@@ -424,7 +690,7 @@ class LearningEngine:
                     "ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json, "
                     "validation_status=excluded.validation_status, validation_json=excluded.validation_json, "
                     "updated_at=excluded.updated_at",
-                    (kid, self.episode_id, rec["kind"], self.domain, rec["claim_class"], rec["statement"],
+                    (kid, self.episode_id, rec["kind"], domain, rec["claim_class"], rec["statement"],
                      self.episode["sha256"], rev.id, key, json.dumps(full, ensure_ascii=False), status,
                      json.dumps(v, ensure_ascii=False), stamp, stamp))
                 self.store.conn.execute("DELETE FROM knowledge_evidence WHERE knowledge_id=?", (kid,))
@@ -472,7 +738,13 @@ class LearningEngine:
             index = json.loads((task_dir / "index.json").read_text(encoding="utf-8"))
             validation = validate_synthesis(output, index, self.short)
             (task_dir / "validation.json").write_text(json.dumps(validation, ensure_ascii=False, indent=1), "utf-8")
-            self.persist_knowledge(row["stage_key"], output, validation, index, row["task_id"])
+            # Keep the domain the records were learned under: revalidating must not rewrite it (and thereby
+            # invalidate comprehension) just because the command was run without --domain.
+            stored = self.store.one("SELECT domain FROM knowledge_records WHERE episode_id=? AND stage_key=? AND "
+                                    "transcript_revision_id=? ORDER BY created_at LIMIT 1",
+                                    (self.episode_id, row["stage_key"], row["transcript_revision_id"]))
+            self.persist_knowledge(row["stage_key"], output, validation, index, row["task_id"],
+                                   domain=stored["domain"] if stored else None)
             for k, v in validation["counts"].items():
                 counts[k] = counts.get(k, 0) + v
         return counts
@@ -535,9 +807,11 @@ class LearningEngine:
                    "cases": [{"case_id": c["case_id"], "question": c["question"]} for c in cases]}
         task_id, task_dir, prompt = self._write_task("comprehension", fp, package, [], prompts.ANSWERS,
                                                      "Answer every case.")
-        (task_dir / "cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=1), "utf-8")
+        # The answer key is written only after the call: the model's working directory must never hold it.
+        (task_dir / "cases.json").unlink(missing_ok=True)
         call, status = self._call(runner, run_id, "comprehension", task_id, task_dir, prompt, ANSWERS_SCHEMA,
                                   "learn_comprehension", fp, ANSWERS_PROMPT_VERSION, True)
+        (task_dir / "cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=1), "utf-8")
         if status != "complete":
             self._set_stage("comprehension", "comprehension", status, fp, True,
                             detail={"outcome": call.outcome, "error": call.message[:300]})
@@ -562,8 +836,11 @@ class LearningEngine:
     # -- coverage ------------------------------------------------------------------------------------------
     def coverage_report(self) -> dict:
         stages = []
+        valid = self.valid_visual_keys()
         for row in self.store.query("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key LIKE 'visual:%' "
                                     "AND status='complete'", (self.episode_id,)):
+            if row["stage_key"] not in valid:
+                continue
             detail = json.loads(row["detail_json"])
             validation = self._load(row["result_path"], "validation.json") or {}
             stages.append({"stage_key": row["stage_key"], "supplied": detail.get("supplied", {}),
@@ -586,9 +863,12 @@ class LearningEngine:
                                                             "WHERE episode_id=?", (self.episode_id,))}
         new: list[str] = []
         executed = 0
+        valid = self.valid_visual_keys()
         for row in self.store.query("SELECT stage_key, task_id, detail_json FROM learning_stages WHERE episode_id=? AND "
                                     "stage_key LIKE 'visual:%' AND status='complete' ORDER BY stage_key",
                                     (self.episode_id,)):
+            if row["stage_key"] not in valid:
+                continue
             who = f"ai:{row['task_id']}"
             requests = json.loads(row["detail_json"]).get("reinspection_requests", [])
             if who in done or not requests:
@@ -611,18 +891,35 @@ class LearningEngine:
         return sorted(set(new))
 
     def plan_followups(self, report: dict, extra_frames: list[str]) -> list[Stage]:
-        gaps = [f for f in report["critical_gaps"] if f in self.frames]
-        wanted = sorted(set(gaps) | {f for f in extra_frames if f in self.frames}, key=lambda i: self.frames[i]["ms"])
+        """Follow-up groups for CRITICAL gaps and for new evidence. New evidence already in a completed group is
+        not queued again; duplicates collapse. Defined groups are never modified."""
+        existing = {s.key: s for s in self.visual_stages()}
+        covered = {f for s in existing.values() if s.status == "complete" and not s.payload.get("unregistered")
+                   for f in s.payload["frame_ids"]}
+        gaps = {f for f in report["critical_gaps"] if f in self.frames}
+        extra = {f for f in extra_frames if f in self.frames and f not in covered}
+        wanted = sorted(gaps | extra, key=lambda i: self.frames[i]["ms"])
+        plan_id = self.active_plan()["id"]
         stages = []
         for i in range(0, len(wanted), FOLLOWUP_GROUP):
             ids = wanted[i:i + FOLLOWUP_GROUP]
-            fp = self._visual_fp(ids)
             key = f"visual:x{fingerprint(ids)[:6]}"
-            st = Stage(key, "visual", "2,3", False, fp, {"frame_ids": ids, "followup": True})
-            st.status, st.note = self._stored_status(st)
-            if st.status != "complete":
-                self._set_stage(key, "visual", "pending", fp, False, detail={"frame_ids": ids})
-                stages.append(st)
+            prior = existing.get(key)
+            if prior is not None and prior.status == "complete":
+                continue
+            st = Stage(key, "visual", "2,3", False, self._visual_fp(ids),
+                       {"frame_ids": ids, "plan_id": plan_id, "group_kind": "followup", "followup": True})
+            st.status, st.note = (prior.status, prior.note) if prior is not None else ("pending", "")
+            with self.store.transaction():
+                if self.store.one("SELECT 1 FROM visual_groups WHERE plan_id=? AND stage_key=?",
+                                  (plan_id, key)) is None:
+                    seq = self.store.one("SELECT COALESCE(MAX(seq), 0) + 1 FROM visual_groups WHERE plan_id=? AND "
+                                         "kind='followup'", (plan_id,))[0]
+                    self._insert_group(plan_id, key, "followup", seq, ids, "followup",
+                                       {"reason": sorted({"critical_gap" if f in gaps else "new_evidence"
+                                                          for f in ids})})
+                self._set_stage(key, "visual", "pending", st.fingerprint, False, detail={"frame_ids": ids})
+            stages.append(st)
         return stages
 
     # -- orchestration ---------------------------------------------------------------------------------------
@@ -646,7 +943,7 @@ class LearningEngine:
 
         try:
             if only in (None, "visual"):
-                for st in [s for s in self.plan() if s.kind == "visual"]:
+                for st in self.visual_stages():
                     if not execute(st):
                         return summary
                 followups_used = 0
@@ -706,16 +1003,15 @@ class LearningEngine:
         for st in stages:
             if st.status != "complete":
                 reasons.append(f"{st.key}: {st.status}" + (f" ({st.note})" if st.note else ""))
-        for row in self.store.query("SELECT stage_key, status FROM learning_stages WHERE episode_id=? AND "
-                                    "stage_key LIKE 'visual:x%' AND status<>'complete'", (self.episode_id,)):
-            if not any(s.key == row["stage_key"] for s in stages):
-                reasons.append(f"{row['stage_key']}: {row['status']}")
         if report["critical_gaps"] and self.cfg.get("learning", "require_critical_coverage"):
             reasons.append(f"{len(report['critical_gaps'])} CRITICAL frame(s) not inspected")
         counts = {r["validation_status"]: r["n"] for r in self.store.query(
             "SELECT validation_status, COUNT(*) AS n FROM knowledge_records WHERE episode_id=? GROUP BY validation_status",
             (self.episode_id,))}
+        plan = self.active_plan()
         return {"episode": self.episode_id, "domain": self.domain,
+                "plan": {"id": plan["id"], "revision": plan["revision"], "origin": plan["origin"],
+                         "created_at": plan["created_at"]},
                 "transcript": {"revision": self.revision.revision if self.revision else None,
                                "review_state": self.revision.review_state if self.revision else None},
                 "stages": [{"key": s.key, "kind": s.kind, "passes": s.passes, "status": s.status, "note": s.note,

@@ -219,6 +219,22 @@ Not in V0.2:
   - knowledge of the old revision (`needs_revalidation`);
   - findings of the old revision (`stale`).
   Visual learning stages and frames are untouched.
+* **Learning plan and visual groups (ADR-024).** The first plan for an episode fixes the membership of every visual
+  group in `learning_plans` / `visual_groups` (schema v4). Each group stores:
+  - its stable stage key, plan ID, ordered frame IDs and their hashes and importance;
+  - the source video hash and transcript dependency (`none`);
+  - the prompt version, schema version and configuration fingerprint;
+  - the defined and completed input fingerprints, the output (`result.json`) hash, and the run and task.
+  Behaviour around membership:
+  - Evidence added later goes into follow-up groups (`visual:xHASH`) and never changes a defined group.
+  - Evidence modification, evidence removal, reclassification, a prompt or schema revision, or an edited stored
+    output makes only the affected group `stale`. Its observations then stop counting, so dependent synthesis and
+    comprehension become `stale` too.
+  - A change of source video or grouping configuration creates a new plan revision (`visual:r<N>gNN`); the old one is
+    kept as `superseded`.
+  - A group counts as complete only when the stage record, the group's recorded input fingerprint, the current
+    fingerprint and the output hash all agree.
+  - Pre-v4 stages are recovered from their recorded frame lists after an independent verification, without AI.
 * **Stages.** Each stage keeps an input fingerprint:
   - visual: frame IDs, hashes and importance, plus the prompt and schema versions;
   - synthesis: revision ID and hash, cue texts, accepted observations, reference frames;
