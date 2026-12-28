@@ -3,8 +3,9 @@
 ## What this is
 
 UVLE: private, local-first, CLI-first Python system turning educational videos into evidence-grounded
-knowledge and Agent Skills. Current version: **V0.2** (evidence extraction plus a supervised AI pilot). Read docs/SYSTEM_ARCHITECTURE.md,
-docs/EVIDENCE_MANIFEST.md and docs/ACCEPTANCE_CRITERIA.md before changing behaviour. CLI reference: README.md.
+knowledge and Agent Skills. Current version: **V0.3** (evidence extraction, human-verified transcript revisions, supervised multi-pass
+learning). Read docs/SYSTEM_ARCHITECTURE.md (§12), docs/EVIDENCE_MANIFEST.md and docs/ACCEPTANCE_CRITERIA.md before
+changing behaviour. CLI reference: README.md.
 
 ## Commands
 
@@ -12,7 +13,9 @@ docs/EVIDENCE_MANIFEST.md and docs/ACCEPTANCE_CRITERIA.md before changing behavi
   with `-W error::ResourceWarning`). They are deterministic: no network, no Claude calls, synthetic FFmpeg media
   only. FFmpeg tests skip if FFmpeg is missing.
 * Live check (no model call): `UVLE_LIVE_CLAUDE=1 python -m unittest tests.test_live_claude`. Model calls happen only
-  through `uvle pilot --yes` and `uvle selftest ai4 --yes`, and only with the user's approval for that run.
+  through `uvle pilot --yes`, `uvle learn run|resume --yes`, `uvle comprehension test --yes`,
+  `uvle selftest ai4 --yes` and `uvle selftest learn --yes`, and only with the user's approval for that run and its
+  call budget. Estimate first with `uvle learn plan` (no AI).
 * Doctor: `PYTHONPATH=src python -m uvle doctor`
 * Regenerate the config JSON Schema after editing `src/uvle/config/schema.py`:
   `PYTHONPATH=src python -m uvle config schema > schemas/uvle-config.schema.json`
@@ -44,6 +47,15 @@ docs/EVIDENCE_MANIFEST.md and docs/ACCEPTANCE_CRITERIA.md before changing behavi
     and grounding stays in `validate_output`. Persisted diagnostics go through `util.redact.redact`.
 16. No ownership or copyright evaluation of the user's videos (ADR-011). Third-party *software* licences are still
     audited.
+17. **Never correct a transcript.** No automatic typo fixes, rewrites, terminology replacement, paraphrase,
+    translation (unless explicitly requested) or "corrected" copies; never write the subtitle file. Report suspected
+    issues as `suspected_transcript_issue` findings. Never mark a revision HUMAN_VERIFIED on the user's behalf; only
+    `uvle transcript verify --yes` run by, or explicitly confirmed by, the user does that (ADR-015).
+18. `learning.require_human_verified_transcript` and `learning.require_critical_coverage` stay locked. Never report
+    an episode as learned while CRITICAL evidence is uninspected. Do not weaken the validator to make a run pass.
+19. Never present source-grounded knowledge as validated, profitable or a trading plan. External verification is
+    `not_verified` and practical validation `not_validated` until real evidence exists (ADR-006, ADR-017).
+20. Changing a learning prompt or output schema means bumping its version in `learning/records.py`.
 
 ## Conventions
 

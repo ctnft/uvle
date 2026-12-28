@@ -18,6 +18,9 @@ excluded from Git.
 | `ROI` | `ROI-<src12>-t<ms8>-<box6>` | A region crop; the crop box is hashed into the ID |
 | `SCN` | `SCN-<src12>-t<ms8>` | A scene boundary |
 | `SEG` | `SEG-<src12>-<nnn>` | A processing segment of about 60 s |
+| `KNW` | `KNW-<src12>-<hash10>` | A knowledge record (V0.3). The hash covers the transcript revision, stage, kind, statement and evidence |
+| `FND` | `FND-<src12>-<hash10>` | A finding (V0.3): suspected transcript issue, discrepancy, contradiction or ambiguity |
+| `CASE` | `CASE-<src12>-<source>-<hash8>` | A synthetic comprehension case (V0.3) |
 
 * **Integrity:** every image has a `sha256`. Frames store the original-resolution PNG (`path`) and a separate
   preview JPEG (`preview_path`, at most 768 px).
@@ -34,7 +37,7 @@ excluded from Git.
 | `episode` | `id`, `display_name`, `episode_number`, `sha256`, `duration_seconds`, `width`, `height`, `fps`, `has_audio` |
 | `sources[]` | Per file: `kind` (video / subtitle / embedded_subtitle), `sha256`, `short_id`, `format`, `language`, `status` (active / superseded), `primary` |
 | `processing` | `config_fingerprint`, `stage_fingerprints`, the analysis settings (fps, grid), and the selection parameters |
-| `transcript` | `primary_source`, `method`, `asr_required`, per-file parse summary (`cues`, `coverage`, `encoding`, `accounted`), `issues[]` |
+| `transcript` | `primary_source`, `method`, `asr_required`, `revision`, `review_state`, `revision_sha256` (V0.3), per-file parse summary (`cues`, `coverage`, `encoding`, `accounted`), `issues[]` |
 | `cues[]` | `id`, `start_ms`, `end_ms`, `text` (sanitised, tags removed), `raw_text` (the block exactly as written), `flags` (overlaps_previous, out_of_order, zero_duration, empty_text), `source` |
 | `frames[]` | See below |
 | `scene_boundaries[]` | `id`, `ms`, `score` |
@@ -86,3 +89,18 @@ One JSON event per line, in chronological order. Events are sorted by time, then
 The task ID includes a fingerprint of the package, prompt version and schema version, so identical inputs reuse the
 same task. In `prompt.md`, the evidence JSON is wrapped in `<evidence>…</evidence>`. Every `<` and `>` inside it is
 escaped as `<` / `>`, so untrusted text cannot close the wrapper.
+
+## V0.3 additions
+
+* A CUE ID embeds the subtitle hash, so each transcript revision has its own cue IDs. Every revision's cues are
+  snapshotted in `transcript_revision_cues`, so IDs cited by older results (for example the V0.2 pilot) still
+  resolve after the subtitle changes (`revisions.find_cue`).
+* `analysis/selection.json` (selection stage v3) records `cue_spans` (`[start_ms, end_ms]`) instead of cue IDs,
+  because selection no longer depends on the transcript text (ADR-016).
+* Learning task packages are written to `ai/tasks/learn-<src12>-<stage>-<fp8>/`:
+  - `package.json`, `prompt.md`, `frames/`;
+  - `call-N.json`, holding the outcome, usage, `files_read` and `tool_uses`, but never raw output;
+  - `result.json`, `validation.json`;
+  - for synthesis, `index.json` (the evidence index that validation used);
+  - for comprehension, `cases.json` and `grading.json`.
+  The visual package contains frames only and no cues.

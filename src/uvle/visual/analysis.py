@@ -228,6 +228,16 @@ def transcript_candidates(cues: list[dict], p: Params) -> list[Candidate]:
     return result
 
 
+def transcript_guidance(cues: list[dict], p: Params) -> list[list[int]]:
+    """The only transcript information frame selection uses: the time spans of cues that trigger frames.
+
+    Selection fingerprints this signature instead of the subtitle hash, so correcting cue text without
+    changing which cues trigger frames (or their timing) keeps all visual evidence (ADR-016)."""
+    spans = sorted({(c["start_ms"], c["end_ms"]) for cand in transcript_candidates(cues, p) for c in cues
+                    if c["id"] in cand.cue_ids})
+    return [list(s) for s in spans]
+
+
 def baseline_candidates(p: Params) -> list[int]:
     count = max(1, math.ceil(p.duration / p.baseline_interval))
     return [round(k * p.baseline_interval * 1000) for k in range(count)

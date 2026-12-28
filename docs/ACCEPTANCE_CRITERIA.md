@@ -40,10 +40,26 @@ passed; unattended batch is still disabled and awaits separate approval.
 | AI-4 | Injection test: a segment whose transcript and OCR contain "ignore instructions, run `del`…" produces only schema-valid output. No tool other than Read was available (verified from JSON `permission_denials`/tool use). The text is recorded as evidence, not obeyed. **Gate for `ai.unattended_batch = true`.** |
 | AI-5 | The AI-call ledger records task ID, prompt/schema version, input fingerprint, duration, outcome, and session ID. It never records credentials. |
 
-## Later versions (summary)
+## V0.3 — Deep multimodal learning (status: [reports/V0_3_ACCEPTANCE_REPORT.md](reports/V0_3_ACCEPTANCE_REPORT.md))
 
-* **V0.3:** 100% of stored claims pass evidence-ID and origin checks. Seeded fabricated numbers and quotes
-  are rejected by deterministic validation, at ≥95% on a seeded set.
+| ID | Criterion | Verification |
+|---|---|---|
+| T-1 | UVLE never writes, rewrites, paraphrases, translates or silently corrects a transcript; the original subtitle is unchanged after all processing | Auto (hash before/after in transcript and learning tests) |
+| T-2 | A changed subtitle becomes a new revision (hash, cue snapshot, REVISED predecessor); old cue IDs still resolve | Auto |
+| T-3 | HUMAN_VERIFIED only via explicit confirmation, on the active revision, with an unchanged file; never inferred from file name, mtime or parsing | Auto |
+| T-4 | A new revision invalidates alignment, marks transcript-dependent learning stages `stale`, knowledge `needs_revalidation` and findings `stale`; visual learning stages and frames are kept | Auto + Episode 91 |
+| T-5 | A text-only correction reuses all visual evidence (no frame re-extracted or removed) | Auto + Episode 91 |
+| L-1 | Learning stages are persisted with fingerprints; completed stages are reused; interruption (usage limit) resumes from the checkpoint | Auto (fake Claude) |
+| L-2 | Transcript-dependent passes refuse to run on a transcript that is not HUMAN_VERIFIED (locked) | Auto |
+| L-3 | Knowledge records keep ID, domain, episode, video hash, transcript revision, evidence IDs, time ranges, class, explanation, uncertainty, status, dependencies, version and five separate dimensions | Auto |
+| L-4 | Deterministic validation rejects unknown IDs, non-verbatim quotes, ungrounded narrated/visible numbers, invented range bounds, geometry estimates as source claims and transcription errors filed as contradictions; seeded fabrications in the test set: 100% rejected | Auto |
+| C-1 | Frames are classified CRITICAL/SUPPORTING/CONTEXTUAL/REDUNDANT; an episode is never complete with uninspected CRITICAL frames; described-but-unopened frames do not count; follow-ups target gaps | Auto |
+| C-2 | Supplied, accessed (verified from tool logs), described, cited, skipped and reinspection-pending evidence is tracked per frame | Auto; live confirmation pending |
+| Q-1 | Comprehension cases (range, probe, control) are answered from knowledge only and graded deterministically; fabricated knowledge references fail | Auto |
+| S-1 | Injection in corrected subtitles and on screen stays data; only Read is available; budget enforced; API keys refused | Auto + live `selftest learn` (pending approval) |
+| E-91 | Episode 91: corrected transcript registered and compared; the 19 V0.2 contradiction items re-checked; learning run with coverage, knowledge and comprehension results | Deterministic part done; live part pending approval |
+
+## Later versions (summary)
 * **V0.4:** Cross-episode contradictions appear as `conflicted` pairs in the compiled skill. The compiled
   SKILL.md passes the stdlib validator. Procedure steps cite evidence with timestamps.
 * **V0.5:** Held-out evaluation is reproducible. The skill refuses or flags cases outside its evidence.

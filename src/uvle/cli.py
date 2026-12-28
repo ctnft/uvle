@@ -42,6 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("path", type=Path, nargs="?")
     sub.add_parser("schema", help="Print the generated JSON Schema")
     _add_v02_commands(commands)
+    _add_v03_commands(commands)
     return parser
 
 
@@ -146,6 +147,81 @@ def _add_v02_commands(commands) -> None:
     a4.add_argument("-w", "--workspace", default="selftest-ai4", help="Dedicated workspace (created if missing)")
     a4.add_argument("--yes", action="store_true")
     a4.add_argument("--json", action="store_true")
+    sl = stsub.add_parser("learn", help="Prompt-injection regression through the V0.3 learning prompts (2 calls)")
+    sl.add_argument("-w", "--workspace", default="selftest-learn", help="Dedicated workspace (created if missing)")
+    sl.add_argument("--yes", action="store_true")
+    sl.add_argument("--json", action="store_true")
+
+
+def _add_v03_commands(commands) -> None:
+    tr = commands.add_parser("transcript", help="Transcript revisions and human verification (UVLE never edits it)")
+    trsub = tr.add_subparsers(dest="transcript_command", required=True)
+
+    def ep(p):
+        p.add_argument("-w", "--workspace", required=True)
+        p.add_argument("-e", "--episode")
+        p.add_argument("--json", action="store_true")
+        return p
+    st = ep(trsub.add_parser("status", help="Current revision, review state, on-disk check, stale work"))
+    st.add_argument("--history", action="store_true", help="Include review events")
+    ep(trsub.add_parser("revisions", help="All revisions with their review history"))
+    ep(trsub.add_parser("refresh", help="Re-hash registered subtitle files; register changed content as a new "
+                                         "revision (files are only read)"))
+    for name, text in (("verify", "Confirm YOU reviewed a revision: sets HUMAN_VERIFIED (needs --yes)"),
+                       ("review", "Mark a revision as under human review (HUMAN_REVIEW)"),
+                       ("unverify", "Withdraw verification (back to HUMAN_REVIEW)")):
+        p = ep(trsub.add_parser(name, help=text))
+        p.add_argument("--revision", type=int, help="Revision number (default: current)")
+        p.add_argument("--note", help="Short note stored in the review history")
+        if name == "verify":
+            p.add_argument("--yes", action="store_true", help="I reviewed this transcript against the video")
+    cmp_ = ep(trsub.add_parser("compare", help="Cue-level comparison of two revisions (default: last two)"))
+    cmp_.add_argument("--old", type=int)
+    cmp_.add_argument("--new", type=int)
+    ep(trsub.add_parser("findings", help="Re-check V0.2 pilot contradiction items against the current revision"))
+
+    le = commands.add_parser("learn", help="Multi-pass evidence-grounded learning (supervised Claude calls)")
+    lesub = le.add_subparsers(dest="learn_command", required=True)
+    for name, text in (("plan", "Stages, their state and the calls still needed (no AI)"),
+                       ("status", "Same as plan: stage states, staleness, coverage, completion"),
+                       ("coverage", "Evidence coverage per frame (no AI)"),
+                       ("run", "Run the learning passes for one episode (supervised; needs --yes)"),
+                       ("resume", "Continue from the last valid checkpoint (supervised; needs --yes)")):
+        p = ep(lesub.add_parser(name, help=text))
+        p.add_argument("--domain", help="Domain label for records (default from domain.active; 'general')")
+        if name == "coverage":
+            p.add_argument("--all", action="store_true", help="List inspected frames too")
+        if name in ("run", "resume"):
+            p.add_argument("--yes", action="store_true", help="Confirm you are supervising this run")
+            p.add_argument("--max-calls", type=int, default=12, help="Calls allowed (capped by ai.max_calls_per_run)")
+            p.add_argument("--only", choices=("visual", "synthesis", "comprehension"), help="Run one stage type")
+
+    kn = commands.add_parser("knowledge", help="Knowledge records (read-only views and deterministic validation)")
+    knsub = kn.add_subparsers(dest="knowledge_command", required=True)
+    kl = ep(knsub.add_parser("list", help="List knowledge records"))
+    kl.add_argument("--kind")
+    kl.add_argument("--status", choices=("supported", "flagged", "rejected", "needs_revalidation", "superseded"))
+    kl.add_argument("--domain")
+    ki = knsub.add_parser("inspect", help="Full record, evidence, validation and status history")
+    ki.add_argument("-w", "--workspace", required=True)
+    ki.add_argument("id", help="KNW-... id")
+    ki.add_argument("--json", action="store_true")
+    kv = ep(knsub.add_parser("validate", help="Re-run deterministic validation on stored results (no AI)"))
+    kv.add_argument("--domain")
+
+    co = commands.add_parser("comprehension", help="Synthetic comprehension tests of the extracted knowledge")
+    cosub = co.add_subparsers(dest="comprehension_command", required=True)
+    cc = ep(cosub.add_parser("cases", help="Show the generated cases and answer keys (no AI)"))
+    cc.add_argument("--domain")
+    ct = ep(cosub.add_parser("test", help="Answer and grade the cases (1 supervised call; needs --yes)"))
+    ct.add_argument("--yes", action="store_true")
+    ct.add_argument("--max-calls", type=int, default=2)
+    ct.add_argument("--domain")
+
+    rp = commands.add_parser("report", help="Reports")
+    rpsub = rp.add_subparsers(dest="report_command", required=True)
+    re_ = ep(rpsub.add_parser("episode", help="Write the private episode learning report into <ws>/reports/"))
+    re_.add_argument("--domain")
 
 
 def _console_utf8() -> None:
@@ -159,7 +235,9 @@ def _console_utf8() -> None:
 def _dispatch_v02(args: argparse.Namespace, root: Path) -> int:
     from . import commands as c
     from .workspace import WorkspaceError
-    handlers = {"workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
+    from . import commands_v03 as c3
+    handlers = {"transcript": c3.cmd_transcript, "learn": c3.cmd_learn, "knowledge": c3.cmd_knowledge,
+                "comprehension": c3.cmd_comprehension, "report": c3.cmd_report, "workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
                 "preprocess": c.cmd_preprocess, "resume": c.cmd_resume, "status": c.cmd_status,
                 "inspect": c.cmd_inspect, "evidence": c.cmd_evidence, "cache": c.cmd_cache, "pilot": c.cmd_pilot,
                 "selftest": c.cmd_selftest}

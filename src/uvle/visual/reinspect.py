@@ -12,6 +12,8 @@ Kinds:
   roi           {"kind":"roi","frame_id":"FRM-..."|"at":<s>,"box":[x0,y0,x1,y1],"upscale":<n>}
   before_after  {"kind":"before_after","frame_id":"FRM-...","span":<s>,"count":<n>}
   context       {"kind":"context","frame_id":"FRM-..."|"at":<s>,"cues":<n>}
+  legibility    {"kind":"legibility","frame_id":"FRM-..."|"at":<s>}        frames at t, t+0.5 s, t+1 s (text
+                                                                           that is still fading in; V0.3)
 """
 
 from __future__ import annotations
@@ -36,7 +38,9 @@ ALLOWED = {
     "roi": ({"kind", "frame_id", "at", "box", "upscale"}, {"kind", "box"}),
     "before_after": ({"kind", "frame_id", "span", "count"}, {"kind", "frame_id"}),
     "context": ({"kind", "frame_id", "at", "cues"}, {"kind"}),
+    "legibility": ({"kind", "frame_id", "at"}, {"kind"}),
 }
+LEGIBILITY_OFFSETS = (0.0, 0.5, 1.0)
 MAX_REQUESTS_PER_BATCH = 10
 
 
@@ -75,7 +79,7 @@ class Reinspector:
         missing = required - set(request)
         if missing:
             raise RequestError(f"missing keys for {kind}: {', '.join(sorted(missing))}")
-        if kind in ("roi", "context") and ("frame_id" in request) == ("at" in request):
+        if kind in ("roi", "context", "legibility") and ("frame_id" in request) == ("at" in request):
             raise RequestError(f"{kind} needs exactly one of frame_id or at")
         clean = {"kind": kind}
         duration = float(self.episode["duration_seconds"])
@@ -193,6 +197,15 @@ class Reinspector:
         fps = req.get("fps", 2.0)
         count = math.ceil((req["end"] - req["start"]) * fps)
         return {"frames": [self._frame_at(req["start"] + i / fps) for i in range(count)]}
+
+    def _do_legibility(self, req: dict) -> dict:
+        if "frame_id" in req:
+            start = self.ws.store.one("SELECT timestamp_ms FROM frames WHERE id=?", (req["frame_id"],))[0] / 1000
+        else:
+            start = req["at"]
+        end = float(self.episode["duration_seconds"]) - 0.001
+        times = sorted({min(start + offset, end) for offset in LEGIBILITY_OFFSETS})
+        return {"frames": [self._frame_at(t) for t in times]}
 
     def _do_original(self, req: dict) -> dict:
         row = self.ws.store.one("SELECT * FROM frames WHERE id=?", (req["frame_id"],))

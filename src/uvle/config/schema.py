@@ -145,6 +145,24 @@ SPEC: dict[str, dict[str, Field]] = {
         "task_image": Field(str, "original", "Image sent to Claude: original-resolution evidence or preview.",
                             choices=("original", "preview")),
     },
+    "learning": {
+        "visual_group_max_frames": Field(int, 18, "Frames per visual-understanding call (chronological groups; "
+                                         "smaller groups improve per-frame inspection).", minimum=1, maximum=40),
+        "synthesis_reference_frames": Field(int, 8, "Critical frames re-attached to a synthesis call so the "
+                                            "model can check visual claims.", minimum=0, maximum=24),
+        "require_human_verified_transcript": Field(bool, True, "Transcript-dependent learning passes run only on a "
+                                                   "HUMAN_VERIFIED transcript revision.", locked=True),
+        "require_critical_coverage": Field(bool, True, "An episode is never marked learned while CRITICAL "
+                                           "evidence is uninspected.", locked=True),
+        "verify_file_access": Field(bool, True, "Read Claude Code's tool-use events (stream-json) to verify which "
+                                    "attached files were actually opened."),
+        "max_followup_calls": Field(int, 3, "Supervised extra calls per learning run for uninspected critical "
+                                    "frames or validated reinspection requests.", minimum=0, maximum=10),
+        "min_observation_chars": Field(int, 20, "Shortest frame description counted as a meaningful observation.",
+                                       minimum=5, maximum=400),
+        "max_comprehension_cases": Field(int, 40, "Upper bound on synthetic comprehension cases per episode.",
+                                         minimum=1, maximum=200),
+    },
     "batch": {
         "sequential": Field(bool, True, "Process one video at a time (6 GB VRAM, 20 GB RAM).", locked=True),
         "max_videos_per_run": Field(int, 5, "Videos processed per batch invocation.", minimum=1, maximum=500),

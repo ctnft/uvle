@@ -74,6 +74,16 @@ model = ""                       # empty = account default
 max_frames_per_task = 16
 task_image = "original"          # original | preview
 
+[learning]
+visual_group_max_frames = 18
+synthesis_reference_frames = 8
+require_human_verified_transcript = true  # LOCKED: AI learns only from a transcript you verified
+require_critical_coverage = true          # LOCKED: no "complete" while CRITICAL evidence is uninspected
+verify_file_access = true                 # verify opened files from Claude Code tool-use events
+max_followup_calls = 3
+min_observation_chars = 20
+max_comprehension_cases = 40
+
 [batch]
 sequential = true                # LOCKED
 max_videos_per_run = 5

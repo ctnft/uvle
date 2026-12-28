@@ -24,19 +24,26 @@ from .. import __version__
 from ..preprocess.media import Tools, analysis_fps, analysis_stream, extract_frame, extract_embedded_subtitle, \
     grid_shape, image_size, probe
 from ..sources.manager import SourceManager, active_video_path
+from ..transcript.revisions import current_revision, register_revision
 from ..transcript.subtitles import coverage_ratio, parse_file
 from ..util.hashing import fingerprint, sha256_file
 from ..util.proc import ProcStats, self_peak_rss_bytes
 from ..util.resources import ResourceError, ResourceGuard
-from ..visual.analysis import Grid, Params, select
+from ..visual.analysis import Grid, Params, select, transcript_guidance
 from ..workspace import Workspace
 from ..alignment.timeline import align, build_segments, timeline
 from .store import now
 
 STAGES = ("probe", "subtitles", "analysis", "selection", "extract", "align")
-STAGE_VERSIONS = {"probe": 1, "subtitles": 2, "analysis": 1, "selection": 2, "extract": 2, "align": 1}
-# Explicit dependency graph: a change reruns a stage and its dependants only.
-STAGE_DEPS = {"probe": (), "subtitles": ("probe",), "analysis": ("probe",), "selection": ("analysis", "subtitles"),
+# V0.3: selection 3 (fingerprint uses the transcript-guidance signature, not the subtitle hash; selection.json
+# records cue spans instead of revision-specific cue IDs); subtitles 3 (revision snapshots); align 2 (manifest
+# records the transcript revision and review state).
+STAGE_VERSIONS = {"probe": 1, "subtitles": 3, "analysis": 1, "selection": 3, "extract": 2, "align": 2}
+# Explicit dependency graph: a change reruns a stage and its dependants only. ``selection`` runs after
+# ``subtitles`` (it reads the cues) but its fingerprint does not chain the subtitles fingerprint: it uses
+# only the transcript-guidance signature (which cues trigger frames, and when). A text-only transcript
+# correction therefore keeps the visual evidence (ADR-016).
+STAGE_DEPS = {"probe": (), "subtitles": ("probe",), "analysis": ("probe",), "selection": ("analysis",),
               "extract": ("selection",), "align": ("extract", "subtitles")}
 MANIFEST_SCHEMA = "uvle.evidence-manifest/1"
 
@@ -190,7 +197,9 @@ class Pipeline:
             "selection": {k: c.get("visual", k) for k in (
                 "periodic_interval_seconds", "important_interval_seconds", "cell_change_threshold", "scene_threshold",
                 "settle_seconds", "dedup_cell_threshold", "merge_tolerance_seconds", "transcript_guided",
-                "transcript_cue_terms", "max_frames_per_video")},
+                "transcript_cue_terms", "max_frames_per_video")}
+                         | {"guidance": transcript_guidance(self._primary_cues(episode_id), self.params(episode_id))
+                            if stage == "selection" else None},
             "extract": {k: c.get("visual", k) for k in ("evidence_format", "preview_max_dimension")},
             "align": {k: c.get("alignment", k) for k in ("segment_target_seconds", "segment_max_seconds",
                                                           "context_cues")},
@@ -263,6 +272,7 @@ class Pipeline:
                                  run_id=self.run_id, episode_id=episode_id, stage="subtitles")
                 continue
             parsed.append((row, parse_file(path)))
+            register_revision(self.store, episode_id, row["id"], path)      # idempotent snapshot for provenance
         duration = episode["duration_seconds"] or 0
         min_cov = self.cfg.get("transcript", "min_coverage_ratio")
         order = {"embedded": "embedded_subtitle", "sidecar": "subtitle"}
@@ -366,6 +376,7 @@ class Pipeline:
         grid = self.load_grid(episode_id)
         cues = self._primary_cues(episode_id)
         sel = select(grid, self.params(episode_id), cues)
+        cue_spans = {c["id"]: (c["start_ms"], c["end_ms"]) for c in cues}
         short = episode_id[4:]
         with self.store.transaction():
             for table in ("scene_boundaries", "visual_changes", "suppressed_candidates"):
@@ -385,7 +396,8 @@ class Pipeline:
                     "suppressed_because, duplicate_of_ms) VALUES (?,?,?,?,?)",
                     (episode_id, cand.ms, json.dumps(cand.reasons), why, dup))
         payload = {
-            "retained": [{"ms": c.ms, "reasons": c.reasons, "change": c.change, "cue_ids": c.cue_ids}
+            "retained": [{"ms": c.ms, "reasons": c.reasons, "change": c.change,
+                          "cue_spans": sorted({cue_spans[i] for i in c.cue_ids if i in cue_spans})}
                          for c in sel.retained],
             "baseline_ms": sel.baseline_ms,
             "states": [{"start_ms": s.start_ms, "end_ms": s.end_ms, "kind": s.kind, "bbox": s.bbox}
@@ -535,6 +547,9 @@ class Pipeline:
                 "previous_frame": fa.previous_frame, "next_frame": fa.next_frame, "segment_id": fa.segment_id})
         stage_fps = {s: self._stage_fp(episode_id, s) for s in STAGES}
         analysis_meta = json.loads((self.ws.episode_dir(episode_id, "analysis") / "analysis.json").read_text("utf-8"))
+        rev = current_revision(self.store, episode_id)
+        if rev is not None and rev.short_id != sub_detail.get("primary"):
+            rev = None
         return {
             "schema": MANIFEST_SCHEMA, "uvle_version": __version__, "generated_at": now(),
             "episode": {"id": episode_id, "display_name": episode["display_name"],
@@ -547,6 +562,8 @@ class Pipeline:
                                "periodic_interval_seconds", "important_interval_seconds", "cell_change_threshold",
                                "scene_threshold", "settle_seconds", "dedup_cell_threshold")}},
             "transcript": {"primary_source": sub_detail.get("primary"), "method": sub_detail.get("method"),
+                           "revision": rev.revision if rev else None, "review_state": rev.review_state if rev else None,
+                           "revision_sha256": rev.sha256 if rev else None,
                            "asr_required": sub_detail.get("asr_required"), "files": sub_detail.get("files"),
                            "issues": issues},
             "cues": cues,

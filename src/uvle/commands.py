@@ -379,13 +379,17 @@ def _followup(ws, runner, run_id, episode, seq, task_dir, summary) -> str | None
 
 def cmd_selftest(args, config, root) -> int:
     from .ai.security_test import run_ai4
+    from .learning.selftest import run_learning_injection
     try:
         ws = _open(args, config, root)
     except WorkspaceError:
         ws = Workspace.create(args.workspace, config, root)
     try:
         require_supervision(args.yes, sys.stdin.isatty(), 1, False)
-        report = run_ai4(ws, _runner(ws, 1))
+        if args.selftest_command == "learn":
+            report = run_learning_injection(ws, _runner(ws, 2))
+        else:
+            report = run_ai4(ws, _runner(ws, 1))
     except AIPolicyError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 4

@@ -115,3 +115,84 @@ could then be attributed to the stale hash.
 - Stage behaviour changes bump `STAGE_VERSIONS` (selection 2, extract 2, subtitles 2), which invalidates old results.
 
 **Consequences:** The real Episode 91 workspace migrated from v1 to v2 in place, with no data loss.
+
+## ADR-015 — Human-verified transcripts; UVLE never corrects them (2026-12-28, V0.3)
+
+**Context:** The Episode 91 SRT came from Whisper and had recognition errors. The user corrected it by hand while
+studying the video. **Decision:** Semantic transcript correction is exclusively a human responsibility. UVLE may
+validate structure, encoding, timestamps, alignment and integrity, and may report suspected issues
+(`suspected_transcript_issue` findings), but it never edits, rewrites, paraphrases, translates or silently corrects
+a transcript, and never writes the original file. Each distinct subtitle content is a *transcript revision* with
+state RAW → HUMAN_REVIEW → HUMAN_VERIFIED, and REVISED once replaced. HUMAN_VERIFIED is set only by
+`uvle transcript verify --yes`, and only while the file on disk still has the revision's hash; it is never inferred
+from a file name, mtime or a clean parse. A file that returns to older content reactivates that revision as RAW.
+`learning.require_human_verified_transcript` is locked: transcript-dependent learning passes run only on a verified
+revision, so the human and the AI learn from the same reviewed source.
+**Consequences:** Learning can be blocked until the user verifies. Old cue IDs stay resolvable through the revision
+cue snapshots (`transcript_revision_cues`), because the subtitles stage replaces `subtitle_segments` on rerun.
+
+## ADR-016 — Frame selection depends on a transcript-guidance signature, not on the subtitle hash (2026-12-28, V0.3)
+
+**Context:** In V0.2 any subtitle change reran selection and extract. A human correction usually changes words, not
+timing. **Decision:** Selection uses the transcript only to add frames at cues that mention configured terms or
+numbers. Its fingerprint now holds that signature (the time spans of triggering cues) instead of chaining the
+subtitles fingerprint. `selection.json` stores cue spans rather than revision-specific cue IDs. Stage versions:
+subtitles 3, selection 3, align 2. **Consequences:** On Episode 91 the corrected transcript reused all visual
+evidence: 0 frames re-extracted, 93 reused, 25 reinspection frames kept. If a correction changes which cues trigger
+frames, selection reruns and unchanged frames are still reused by hash.
+
+## ADR-017 — Knowledge records: separate classification and quality dimensions (2026-12-28, V0.3)
+
+**Decision:** Each record has a `claim_class` (direct_visual_observation, explicit_narrated_claim,
+evidence_derived_conclusion, ai_inference, unknown, contradiction), an `attribution` (instructor or ai), a
+`modality` (visual_only, verbal_only, combined) and a `scope` (episode_specific, or reusable_principle with a
+generalisation note). Five dimensions are kept apart, never merged into one score: source_fidelity (deterministic
+validation), conceptual_completeness and operational_testability (model-assessed), external_verification (always
+`not_verified` in V0.3), practical_validation (always `not_validated`). Numbers record `value_kind` (narrated,
+visible, calculated, geometry_estimate, unverified), the measurement anchor and an explicit `anchor_ambiguous` flag.
+Geometry estimates must be AI inference. Findings are a separate record type with five classes
+(suspected_transcript_issue, visual_narration_discrepancy, internal_instructional_contradiction,
+cross_source_contradiction, unresolved_ambiguity). A transcription error filed as a contradiction is rejected.
+**Consequences:** A claim can be faithfully extracted and still wrong or unproven; the records say so explicitly.
+
+## ADR-018 — Nine logical passes in three call types, with checkpointed stages (2026-12-28, V0.3)
+
+**Decision:** Pass 2–3 (visual) runs on chronological frame groups (≤ `learning.visual_group_max_frames`) with
+**no transcript**, so a transcript revision never invalidates it. Passes 1 and 4–8 (synthesis) run per segment on the
+verified transcript, the accepted visual observations and a few re-attached critical frames. Pass 9 answers
+synthetic cases from the knowledge records only. Pass 7 is also deterministic (`uvle.learning.validate`). Every
+stage is persisted in `learning_stages` with an input fingerprint; a mismatch makes it `stale` and it reruns, a
+match reuses it. A usage limit pauses; `uvle learn resume` continues.
+**Consequences:** Episode 91 needs about 12 calls (8 visual, 3 synthesis, 1 comprehension) plus up to 3 follow-ups.
+
+## ADR-019 — Evidence coverage is enforced and file access is verified from tool logs (2026-12-28, V0.3)
+
+**Context:** In the V0.2 pilot the model opened 26/38 and 18/25 attached frames. **Decision:** Frames are classified
+CRITICAL (picture changed or settled), SUPPORTING (narration, motion, reinspection), CONTEXTUAL (baseline) or
+REDUNDANT (grid-identical to the previous kept frame). Learning calls use `--output-format stream-json --verbose`
+(same restrictions as ADR-013) so UVLE reads the `Read` tool-use events and knows which files were actually opened.
+An observation of a frame that was not verifiably opened is rejected. A CRITICAL frame counts as inspected only when
+it was opened **and** meaningfully described (`learning.min_observation_chars`). Uninspected CRITICAL frames get
+follow-up calls in groups of 6 (`learning.max_followup_calls`). `learning.require_critical_coverage` is locked: an
+episode with critical gaps is never reported as learned. Raw stream output is never stored.
+**Consequences:** File access is evidence of looking, not of understanding, so a description is always required.
+If a future Claude Code drops `structured_output` from stream results, the call fails once with a clear message
+and `learning.verify_file_access = false` falls back to self-reported access.
+
+## ADR-020 — Schema v3 (2026-12-28, V0.3)
+
+**Decision:** Migration v3 adds transcript_revisions, transcript_revision_cues, transcript_review_events,
+learning_stages, knowledge_records, knowledge_evidence, knowledge_status_history, findings, evidence_coverage and
+comprehension_results. A Python step registers existing subtitle files as revisions (RAW, or REVISED when
+superseded) and snapshots their stored cues. Nothing is marked verified by the migration. `ProjectStore.open` now
+closes its connection when a migration is refused. **Consequences:** The Episode 91 database was backed up
+(`workspaces/lion-capital/backups/`) before migrating. v3 was finalised before any database kept it: the one
+draft application during development was rolled back from that backup.
+
+## ADR-021 — OCR stays uninstalled in V0.3 (2026-12-28, V0.3)
+
+**Decision:** Evaluated, not installed (docs/OCR_EVALUATION.md). No candidate has yet shown a measured improvement
+over direct visual inspection on this material, which the V0.3 command requires before recommending one. Tesseract
+via subprocess is the preferred first benchmark candidate (no Python dependency), RapidOCR second.
+**Consequences:** On-screen text remains model-read and is marked as such. A benchmark on Episode 91 ROI crops
+against human-verified on-screen text is proposed for V0.4.

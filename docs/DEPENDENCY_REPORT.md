@@ -78,3 +78,10 @@ support article "Using Claude Code with your Pro or Max plan"):
 No dependencies were added in V0.2. The project still uses only the standard library plus external FFmpeg/FFprobe and the
 Claude Code CLI 2.1.327 (native `.exe`). faster-whisper was **not** installed: the Episode 91 SRT is usable
 (coverage 99.6%). OCR remains uninstalled; the V0.3 proposal asks for approval to *evaluate* candidates.
+
+## V0.3 update (2026-12-28)
+
+No dependencies were added in V0.3. The learning engine, schemas, validation, coverage and comprehension use only the
+standard library. Learning calls use Claude Code's `--output-format stream-json --verbose`, a documented option of
+the same CLI; nothing new was installed. OCR was evaluated without installing anything (docs/OCR_EVALUATION.md); any
+install needs separate approval, an exact pin and an entry here.

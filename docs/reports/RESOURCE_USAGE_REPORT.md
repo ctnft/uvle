@@ -72,3 +72,23 @@ invalidated and regenerated on the next `preprocess`.
 
 `self_peak_rss_bytes()` returned `None` on 64-bit Windows: ctypes passed the `GetCurrentProcess` pseudo-handle as a
 32-bit int. Explicit `HANDLE` argument types fix it. Python peak RAM in run summaries before this fix is `null`.
+
+## V0.3 update (2026-12-28)
+
+* **Text-only transcript correction, Episode 91:** preprocessing redid the subtitles, align and manifest stages and
+  reused all visual evidence.
+  - Frames: 0 extracted, 93 reused, 0 removed; all 25 reinspection frames kept.
+  - Analysis and selection were reused, because the selection fingerprint uses cue time spans, not the subtitle
+    hash (ADR-016).
+* **Deterministic learning planning** (`learn plan`, `learn coverage`, `report episode`): seconds and no AI.
+* **Planned live learning run for Episode 91:**
+
+  | Calls | Breakdown |
+  |---|---|
+  | 12 | 8 visual groups (11–15 frames each) + 3 synthesis + 1 comprehension |
+  | up to 15 | with gap follow-ups |
+  | 27 (theoretical) | with one retry each; the 25-call cap stops the run and it resumes |
+
+  Each call counts against the subscription's 5-hour and weekly limits. Measured figures will be added after the
+  approved run.
+* **Test suite:** 162 tests on Python 3.11, 3.12 and 3.13, runtime comparable to V0.2.

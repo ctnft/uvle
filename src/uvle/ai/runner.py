@@ -55,6 +55,9 @@ class CallResult:
     usage: dict[str, Any] = field(default_factory=dict)
     permission_denials: list[Any] = field(default_factory=list)
     raw_stdout: str = ""
+    # stream mode only: files the model actually opened with Read (task-relative POSIX paths), from tool-use events
+    files_read: list[str] | None = None
+    tool_uses: dict[str, int] = field(default_factory=dict)
 
 
 Runner = Callable[..., ProcResult]
@@ -108,8 +111,10 @@ class ClaudeCodeRunner:
         env = {k: v for k, v in (self.env or {}).items() if k not in STRIP_ENV and k not in BLOCKED_ENV}
         return env
 
-    def command(self, schema: dict) -> list[str]:
-        args = [self.executable, "-p", "--output-format", "json",
+    def command(self, schema: dict, stream: bool = False) -> list[str]:
+        # stream-json (+ --verbose, required by -p) adds per-message events, so tool use can be audited.
+        output = ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"]
+        args = [self.executable, "-p", *output,
                 "--json-schema", json.dumps(schema, separators=(",", ":")),
                 "--tools", "Read", "--restricted", "--safe-mode", "--strict-mcp-config",
                 "--permission-prompts", "none", "--no-session-persistence", "--disable-slash-commands"]
@@ -118,7 +123,8 @@ class ClaudeCodeRunner:
         return args
 
     # -- invocation -------------------------------------------------------------
-    def call(self, *, task_id: str, run_id: int, prompt: str, schema: dict, cwd: Path) -> CallResult:
+    def call(self, *, task_id: str, run_id: int, prompt: str, schema: dict, cwd: Path,
+             stream: bool = False) -> CallResult:
         check_schema(schema)
         used = self.calls_in_run(run_id)
         if used >= self.max_calls:
@@ -128,9 +134,9 @@ class ClaudeCodeRunner:
                                           (task_id, run_id, now(), "running"))
         call_id = cur.lastrowid
         try:
-            proc = self.run_fn(self.command(schema), timeout=self.timeout, input_bytes=prompt.encode("utf-8"),
+            proc = self.run_fn(self.command(schema, stream), timeout=self.timeout, input_bytes=prompt.encode("utf-8"),
                                cwd=str(cwd), env=self._child_env())
-            result = self.classify(proc, schema)
+            result = self.classify_stream(proc, schema, cwd) if stream else self.classify(proc, schema)
             duration = round(proc.stats.wall_seconds * 1000)
         except ProcessTimeout as exc:
             result, duration = CallResult("timeout", message=str(exc)), round(self.timeout * 1000)
@@ -145,7 +151,49 @@ class ClaudeCodeRunner:
                 (now(), duration, result.exit_code, None if result.is_error is None else int(result.is_error),
                  result.outcome, result.session_id,
                  json.dumps({"usage": result.usage, "permission_denials": result.permission_denials,
-                             "message": result.message[:500]}, default=str), call_id))
+                             "message": result.message[:500], "files_read": result.files_read,
+                             "tool_uses": result.tool_uses}, default=str), call_id))
+        return result
+
+    @classmethod
+    def classify_stream(cls, proc: ProcResult, schema: dict, cwd: Path) -> CallResult:
+        """Parse ``stream-json`` (one JSON event per line): the final ``result`` event is classified like
+        ``json`` output; ``tool_use`` blocks give the files actually opened. Unparseable lines are ignored."""
+        text = proc.stdout.decode("utf-8", errors="replace")
+        events = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        final = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), None)
+        if final is None:
+            fake = ProcResult(proc.returncode, b"not-json", proc.stderr, proc.stats)
+            result = cls.classify(fake, schema)
+            result.message = result.message.replace("stdout was not JSON", "no result event in stream")
+            result.files_read, result.raw_stdout = [], text
+            return result
+        result = cls.classify(ProcResult(proc.returncode, json.dumps(final).encode("utf-8"), proc.stderr, proc.stats),
+                              schema)
+        files: list[str] = []
+        tools: dict[str, int] = {}
+        base = Path(cwd).resolve()
+        for event in events:
+            message = event.get("message") if isinstance(event, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if event.get("type") != "assistant" or not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                name = str(block.get("name"))
+                tools[name] = tools.get(name, 0) + 1
+                target = (block.get("input") or {}).get("file_path") if isinstance(block.get("input"), dict) else None
+                if name == "Read" and isinstance(target, str):
+                    files.append(_task_relative(base, target))
+        result.files_read, result.tool_uses, result.raw_stdout = files, tools, text
         return result
 
     @staticmethod
@@ -183,3 +231,13 @@ class ClaudeCodeRunner:
             return CallResult("invalid_output", structured=structured, schema_errors=errors[:50],
                               message="schema validation failed", **base)
         return CallResult("complete", structured=structured, **base)
+
+
+def _task_relative(base: Path, target: str) -> str:
+    """Task-relative POSIX path of a Read target, or ``outside:<name>`` when it is not inside the task dir."""
+    path = Path(target)
+    path = path if path.is_absolute() else base / path
+    try:
+        return path.resolve().relative_to(base).as_posix()
+    except (ValueError, OSError):
+        return "outside:" + path.name[:80]

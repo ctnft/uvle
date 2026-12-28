@@ -65,11 +65,35 @@ your separate approval.
 
 ## Open items
 
-* **`workspaces/AS`:** a 1-byte file containing `/`. It was created at 16:45:06 local, before this development
-  session's first action at 16:47, and modified at 18:09:57, during a pilot call. UVLE code does not write that
-  path, and the Claude child process had only Read with zero denials, so the writer is unknown. I left it
-  untouched. Please check whether you or another tool created it.
 * Redaction is pattern-based, a safety net only. UVLE never reads credentials.
 * Prompt-injection resistance rests on the model's behaviour plus the controls above. One live test is evidence,
   not a proof. Re-run AI-4 after Claude Code updates.
 * Claude Code 2.1.327 has no structured `usage_limit` field (it needs ≥ 2.1.348); detection is text-based.
+
+## V0.3 update (2026-12-28)
+
+### Closed: `workspaces/AS`
+
+**User-confirmed and resolved.** The user confirmed the file was theirs and deleted it. It was not recreated or
+recovered. The other findings and open items above stand.
+
+### V0.3 controls and deterministic tests
+
+| Threat | Control | Test |
+|---|---|---|
+| Revision poisoning / stale reuse | A changed subtitle hash creates a new revision. Transcript-dependent stages become `stale`, knowledge `needs_revalidation` and findings `stale`. Fingerprints include the revision ID and sha. | test_transcript_revisions, test_learning (stale after revision) |
+| Unauthorized verification | HUMAN_VERIFIED only through `transcript verify --yes`, on the active revision, after re-hashing the file on disk. Never from name, mtime or parse. A changed file is refused. | test_transcript_revisions |
+| Unauthorized transcript modification | No code path writes subtitles. Tests compare subtitle hashes before and after processing and learning. | test_transcript_revisions, test_learning |
+| Manifest manipulation / unsupported references | Validation checks evidence IDs against the episode's index. Unknown IDs, cue quotes not found verbatim, and numbers not present in a cue or a verified on-screen reading are rejected. | test_learning (validation tests) |
+| Fabricated numbers / geometry as price | Pixel estimates on unscaled charts must stay `geometry_estimate` and cannot become source claims. Ambiguous anchors stay ambiguous. | test_learning |
+| Transcription errors filed as contradictions | A finding that cites only cue-vs-caption wording must be `suspected_transcript_issue`. | test_learning |
+| Injection in subtitles and annotations | Content is escaped and placed in data blocks. Synthetic injected cues and on-screen text are tested. The live check is `uvle selftest learn` (2 calls, pending approval). | test_learning (selftest with fake Claude) |
+| Unauthorized file access | Only Read, restricted and safe mode. Stream-json tool logs record every Read; a read outside the task folder is recorded as `outside:<name>` and reported as a validation warning (it does not fail the call; the Read tool cannot write). | test_learning (stream parsing) |
+| Budget | 25 calls per run, a learning-specific budget, follow-ups capped (3), stop on usage limit with a checkpoint. | test_learning |
+| Subscription only | Unchanged from V0.2: an API key in the environment is refused, no `--bare`, `unattended_batch` locked false. | existing tests |
+
+### Pending live tests (need approval)
+
+* `uvle selftest ai4 --yes` (1 call) and `uvle selftest learn --yes` (2 calls).
+* Confirmation that the stream-json result carries `structured_output`, and that `files_read` matches the frames
+  supplied.

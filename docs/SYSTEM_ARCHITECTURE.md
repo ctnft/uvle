@@ -1,6 +1,6 @@
 # System Architecture — UVLE
 
-Status: V0.2 (evidence extraction; see §11). Components marked *planned* exist as interfaces in
+Status: V0.3 (evidence extraction + transcript revisions + multi-pass learning; see §11–12). Components marked *planned* exist as interfaces in
 [src/uvle/core/interfaces.py](../src/uvle/core/interfaces.py) only.
 
 ## 1. Goals and constraints
@@ -39,13 +39,11 @@ Those skills are applied to **unseen practical cases** and scored.
 |---|---|---|---|
 | `uvle.sources` | Register originals by SHA-256 (single file or recursive), Unicode-safe subtitle matching, duplicate and updated-subtitle detection. Never write to originals. | `SourceManager` | **V0.2 ✔** |
 | `uvle.preprocess` | ffprobe metadata; streamed area-averaged RGB grid (16 columns, 4 fps); original-resolution frame + preview extraction; crops. argv lists with timeouts. (Audio extraction deferred until ASR is needed.) | `media.py` | **V0.2 ✔** |
-| `uvle.transcript` | Embedded subtitle streams, then sidecar SRT/VTT. Encoding detection, hour-less timestamps, overlaps and malformed blocks reported, never dropped. ASR flagged as required, not run. | `subtitles.py` | **V0.2 ✔** (ASR: when needed) |
+| `uvle.transcript` | Embedded subtitle streams, then sidecar SRT/VTT. Encoding detection, hour-less timestamps, overlaps and malformed blocks reported, never dropped. ASR flagged as required, not run. **Revisions** with cue snapshots and the human review lifecycle; comparison; never edits a transcript (ADR-015). | `subtitles.py`, `revisions.py` | **V0.3 ✔** (ASR: when needed) |
 | `uvle.visual` | Region-grid change detection (colour-aware, settle / transient / brief-hold), scene cuts, baseline, transcript cues, dense activity sampling; merge, dedup against the last retained frame, cap. Validated reinspection (frame, range, original, ROI, before/after, context). | `analysis.py`, `reinspect.py` | **V0.2 ✔** (ADR-012) |
 | `uvle.alignment` | Segments (target 60 s, max 120 s, cut at a scene or cue end); per-frame during / previous / next cues and context; chronological timeline. | `timeline.py` | **V0.2 ✔** (temporal), V0.3 (scored) |
 | `uvle.ai` | `ClaudeCodeRunner` (preflight, budget, classification, redaction), evidence packages, grounding validator, supervised pilot, AI-4 self-test. | `runner.py`, `pilot.py` | **V0.2 ✔** (supervised only) |
-| `uvle.knowledge` | Segment to candidate claims and procedures citing evidence IDs. | `KnowledgeExtractor` | V0.3 |
-| `uvle.validation` | Deterministic gates: evidence IDs exist, timestamps fall inside cited ranges, quoted text appears in cues/OCR, numbers are grounded, origin rules hold. | `EvidenceValidator` | V0.3 |
-| `uvle.repository` | SQLite knowledge store: sources, evidence, claims, status history, links. | `KnowledgeRepository` | V0.3 |
+| `uvle.learning` | Multi-pass learning engine (visual / synthesis / comprehension stages), knowledge record schemas, deterministic validation (pass 7), evidence importance and coverage, comprehension cases and grading, legacy-finding re-check, episode report, learning self-test. Replaces the planned `knowledge`/`validation`/`repository` packages; records live in the project SQLite store. | `engine.py`, `records.py`, `validate.py`, `coverage.py`, `comprehension.py` | **V0.3 ✔** |
 | `uvle.integration` | Cross-episode duplicate linking, refinement chains, contradiction records. Both positions are always kept. | `CrossEpisodeIntegrator` | V0.4 |
 | `uvle.skills` | Compile validated knowledge into `SKILL.md` + `references/`, validated against the Agent Skills rules. | `SkillCompiler` | V0.4 |
 | `uvle.evaluation` | Apply a skill to held-out practical cases and grade with evidence citations. | `PracticalEvaluator` | V0.5 |
@@ -92,7 +90,9 @@ workspaces/<ws>/
 
 Tables: meta, workspace, episodes, source_files (with status), runs, config_fingerprints, stages, subtitle_segments,
 subtitle_issues, frames, suppressed_candidates, scene_boundaries, visual_changes, segments, alignments, regions,
-reinspection_requests, ai_tasks, ai_calls, issues.
+reinspection_requests, ai_tasks, ai_calls, issues; **v3:** transcript_revisions, transcript_revision_cues,
+transcript_review_events, learning_stages, knowledge_records, knowledge_evidence, knowledge_status_history, findings,
+evidence_coverage, comprehension_results (ADR-020).
 
 Originals are referenced by absolute path in `source_files` only. The manifest and AI packages contain only
 workspace-relative paths.
@@ -150,8 +150,9 @@ the batch runner is attended by default (`ai.unattended_batch = false`) until ac
 ## 6. Orchestration and resume
 
 * **Stages** per episode: `probe → subtitles → analysis → selection → extract → align`, with dependencies
-  `subtitles, analysis ← probe`, `selection ← analysis + subtitles`, `extract ← selection`,
-  `align ← extract + subtitles`. Editing a subtitle therefore never re-runs analysis.
+  `subtitles, analysis ← probe`, `selection ← analysis` (+ the transcript-guidance signature, ADR-016),
+  `extract ← selection`, `align ← extract + subtitles`. Editing a subtitle never re-runs analysis, and a text-only
+  correction keeps every frame.
 * A stage is reused only if its **fingerprint** matches and its outputs are still valid. The fingerprint covers the
   stage version, the source SHA-256, the relevant config subset, the upstream fingerprints, and the subtitle hashes
   plus a size/mtime check of each file. File existence alone is never trusted.
@@ -199,3 +200,55 @@ Not in V0.2:
 - knowledge extraction;
 - skills;
 - unattended AI.
+
+## 12. V0.3 learning architecture
+
+```
+ transcript revision (HUMAN_VERIFIED) ──┐
+                                        ├─► synthesis:sNN (passes 1,4–8) ─► validate (pass 7) ─► knowledge_records
+ frames ─► importance ─► visual:gNN ────┘        per segment                 deterministic       findings
+           CRITICAL…     (passes 2–3, frames only)    ▲                                              │
+           REDUNDANT     verified Read access ──► coverage ─► follow-ups visual:xHASH               ▼
+                                                                          comprehension (pass 9) ◄── cases
+```
+
+* **Revisions.** `uvle transcript refresh`, or a re-import, registers changed subtitle content as a new revision.
+  It snapshots the cues, marks the old revision REVISED, and invalidates only transcript-dependent work:
+  - the subtitles and align stages;
+  - learning stages with `depends_on_transcript` (set to `stale`);
+  - knowledge of the old revision (`needs_revalidation`);
+  - findings of the old revision (`stale`).
+  Visual learning stages and frames are untouched.
+* **Stages.** Each stage keeps an input fingerprint:
+  - visual: frame IDs, hashes and importance, plus the prompt and schema versions;
+  - synthesis: revision ID and hash, cue texts, accepted observations, reference frames;
+  - comprehension: knowledge records and cases.
+  A complete stage is reused when its fingerprint matches; otherwise it is `stale`. Synthesis and comprehension stay
+  `blocked` until the revision is HUMAN_VERIFIED (locked setting).
+* **Calls.** Every call goes through `ClaudeCodeRunner` with the ADR-013 restrictions, in `stream-json --verbose`
+  mode so that `Read` tool use is audited (ADR-019). The budget is min(`--max-calls`, `ai.max_calls_per_run` = 25),
+  one episode at a time, and `--yes` is required.
+* **Validation (pass 7, deterministic).** Rejected items are kept with their reasons. Checks:
+  - evidence IDs exist;
+  - quotes are verbatim in cited cues of the verified revision;
+  - narrated numbers come from cues and visible numbers from accepted observations;
+  - range bounds appear in the stated values;
+  - geometry estimates are AI inference;
+  - transcription errors are never contradictions;
+  - generalisation carries a label;
+  - any mention of practical success is flagged.
+* **Records.** Each record carries:
+  - knowledge ID `KNW-<src12>-<hash10>`;
+  - domain, source episode and video hash;
+  - transcript revision;
+  - evidence IDs and time ranges;
+  - claim class, attribution, modality and scope;
+  - explanation and uncertainty;
+  - validation status, dependencies and version;
+  - the five separate dimensions (ADR-017).
+* **Comprehension.** The case types are:
+  - deterministic range cases from supported numerical records;
+  - probes authored in synthesis;
+  - out-of-evidence controls.
+  They are answered from the knowledge records alone and graded deterministically; open answers are marked
+  `needs_review`.

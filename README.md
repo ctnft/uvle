@@ -4,7 +4,11 @@ Private, local-first system that turns educational videos into **evidence-ground
 **validated procedures**, and reusable **Agent Skills**. It then tests those skills on unseen practical cases.
 Trading education is the first domain. The core is domain-independent.
 
-**Status: V0.2.** Deterministic evidence extraction is in place: registration, subtitles, adaptive visual selection, alignment, SQLite state, batch/resume and reinspection. One supervised Claude Code evidence-analysis pilot has also run. Knowledge extraction, skills and anything trading-specific come later.
+**Status: V0.3 (implemented; live learning run awaiting approval).** V0.2 evidence extraction (registration, subtitles,
+adaptive visual selection, alignment, SQLite state, batch/resume, reinspection, supervised Claude pilot) plus:
+human-verified transcript revisions with selective invalidation, a checkpointed multi-pass learning engine, evidence
+coverage enforcement, structured knowledge records with deterministic validation, and comprehension tests. UVLE
+never edits a transcript: semantic correction is the user's job. Skills and anything trading-specific come later.
 
 ## Quick start (Windows 11)
 
@@ -25,8 +29,8 @@ subscription. **`ANTHROPIC_API_KEY` must not be set.** UVLE never uses API billi
 
 Run with `$env:PYTHONPATH="src"; python -m uvle …` (or `uvle …` after `pip install -e .`). `-w` names a workspace
 under `workspace.root` (default `workspaces/`). `-e` takes an episode ID (`SRC-…`) or an episode number (`91`). It
-can be omitted when the workspace has one episode. Every command below is covered by tests (`tests/test_cli_v02.py`)
-or was run on Episode 91.
+can be omitted when the workspace has one episode. Every command below is covered by tests (`tests/test_cli_v02.py`,
+`tests/test_cli_v03.py`) or was run on Episode 91.
 
 | Command | Purpose |
 |---|---|
@@ -46,6 +50,47 @@ or was run on Episode 91.
 | `uvle cache inspect -w <ws>` · `uvle cache clean -w <ws> <analysis\|previews\|reinspect\|frames\|ai\|all> [-e …] [--yes]` | Disk use per category. Clean is a dry run unless `--yes`; affected stages are invalidated |
 | `uvle pilot -w <ws> [-e] [--segment N …] [--max-calls N] [--max-frames N] [--followup] --yes` | **Supervised** Claude Code evidence analysis, one episode. Budget = min(`--max-calls`, `ai.max_calls_per_run`) |
 | `uvle selftest ai4 --yes` | Live prompt-injection test (1 call) in workspace `selftest-ai4` |
+| `uvle selftest learn --yes` | Live prompt-injection regression through the V0.3 learning prompts (2 calls) in `selftest-learn` |
+
+### V0.3: transcript lifecycle (no AI; UVLE only reads subtitle files)
+
+| Command | Purpose |
+|---|---|
+| `uvle transcript status -w <ws> [-e] [--history] [--json]` | Current revision, review state (RAW / HUMAN_REVIEW / HUMAN_VERIFIED / REVISED), on-disk check, stale work |
+| `uvle transcript revisions -w <ws> [-e]` | Every revision with its review history |
+| `uvle transcript refresh -w <ws> [-e]` | Re-hash the registered subtitle; changed content becomes a new revision. Then run `uvle preprocess` |
+| `uvle transcript review -w <ws> [-e] [--revision N] [--note T]` | Mark a revision as under review |
+| `uvle transcript verify -w <ws> [-e] [--revision N] [--note T] --yes` | **You** confirm you reviewed it against the video → HUMAN_VERIFIED. Refused without `--yes`, for a replaced revision, or if the file on disk changed |
+| `uvle transcript unverify -w <ws> [-e] [--revision N]` | Withdraw verification |
+| `uvle transcript compare -w <ws> [-e] [--old N --new M] [--json]` | Cue-level diff of two revisions (default: the last two) |
+| `uvle transcript findings -w <ws> [-e] [--json]` | Re-check V0.2 pilot "contradiction" items against the current revision |
+
+### V0.3: learning, knowledge, comprehension, reports
+
+| Command | Purpose |
+|---|---|
+| `uvle learn plan -w <ws> [-e] [--domain D] [--json]` · `uvle learn status …` | Stages (visual groups, synthesis per segment, comprehension), state incl. `stale`/`blocked`, coverage, calls still needed. No AI |
+| `uvle learn coverage -w <ws> [-e] [--all] [--json]` | Per-frame importance (CRITICAL/SUPPORTING/CONTEXTUAL/REDUNDANT) and coverage status. No AI |
+| `uvle learn run -w <ws> [-e] [--domain D] [--max-calls N] [--only visual\|synthesis\|comprehension] --yes` | **Supervised** learning run for one episode. Budget = min(`--max-calls` (default 12), `ai.max_calls_per_run`). Transcript-dependent stages need a HUMAN_VERIFIED revision |
+| `uvle learn resume -w <ws> [-e] … --yes` | Continue from the last valid checkpoint (completed stages with matching fingerprints are reused) |
+| `uvle knowledge list -w <ws> [-e] [--kind K] [--status S] [--json]` | Knowledge records (`supported`, `flagged`, `rejected`, `needs_revalidation`, `superseded`) |
+| `uvle knowledge inspect -w <ws> KNW-…` | Full record with provenance, evidence, validation and status history |
+| `uvle knowledge validate -w <ws> [-e]` | Re-run deterministic validation on stored results. No AI |
+| `uvle comprehension cases -w <ws> [-e] [--json]` | Synthetic cases and their answer keys. No AI |
+| `uvle comprehension test -w <ws> [-e] [--max-calls N] --yes` | Answer and grade the cases (1 supervised call) |
+| `uvle report episode -w <ws> [-e]` | Write the private learning report to `workspaces/<ws>/reports/EPISODE_<n>_LEARNING_REPORT.md` |
+
+Typical V0.3 flow after correcting a subtitle yourself:
+
+```powershell
+python -m uvle transcript refresh -w lion-capital          # new revision (RAW); dependants marked stale
+python -m uvle preprocess -w lion-capital                  # alignment rebuilt; visual evidence reused
+python -m uvle transcript compare -w lion-capital
+python -m uvle transcript verify -w lion-capital --revision 2 --yes --note "checked against the video"
+python -m uvle learn plan -w lion-capital --domain trading # how many calls remain
+python -m uvle learn run -w lion-capital --domain trading --max-calls 12 --yes
+python -m uvle report episode -w lion-capital --domain trading
+```
 
 Exit codes: 0 ok · 1 failure · 2 usage or validation error · 3 paused (usage limit or resources) · 4 refused by
 policy · 130 interrupted.
@@ -58,7 +103,7 @@ src/uvle/            core/ (records + interfaces), config/, diagnostics/, one pa
 tests/               unittest suite (stdlib only)
 schemas/             generated JSON Schema for uvle.toml
 docs/                audit, architecture, security, roadmap, acceptance criteria, dependency report, proposals, ADRs,
-                     evidence manifest format, reports/ (V0.2 acceptance, security tests, resource usage)
+                     evidence manifest format, OCR evaluation, reports/ (acceptance, security tests, resource usage)
 vendor/              audited third-party repos (reference only, pinned in VENDOR_LOCK.json, git-ignored)
 workspaces/          private material and derived data (git-ignored)
 ```
@@ -73,6 +118,9 @@ workspaces/          private material and derived data (git-ignored)
 [Dependencies](docs/DEPENDENCY_REPORT.md) ·
 [V0.2 proposal](docs/V0_2_PROPOSAL.md) ·
 [V0.3 proposal](docs/V0_3_PROPOSAL.md) ·
+[V0.4 proposal](docs/V0_4_PROPOSAL.md) ·
+[OCR evaluation](docs/OCR_EVALUATION.md) ·
+[V0.3 acceptance](docs/reports/V0_3_ACCEPTANCE_REPORT.md) ·
 [Evidence manifest](docs/EVIDENCE_MANIFEST.md) ·
 [V0.2 acceptance](docs/reports/V0_2_ACCEPTANCE_REPORT.md) ·
 [Security tests](docs/reports/SECURITY_TEST_REPORT.md) ·
@@ -85,3 +133,5 @@ workspaces/          private material and derived data (git-ignored)
 * "Supported by the video" ≠ "true". Trading strategies from videos are untested until backtested and paper-traded.
 * All video, subtitle, OCR, and model content is untrusted data. Nothing extracted is executed.
 * Originals are read-only. Private material stays local. Nothing is pushed anywhere.
+* Transcripts are corrected by people only. UVLE validates structure and reports suspected issues; it never rewrites,
+  paraphrases, translates or silently corrects them, and learns only from a revision you verified.

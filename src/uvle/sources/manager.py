@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ..orchestration.store import now
 from ..preprocess.media import MediaError, Tools, probe
+from ..transcript.revisions import apply_supersession, register_revision
 from ..util.hashing import sha256_file
 from ..util.paths import display_name, match_key
 from ..workspace import Workspace
@@ -189,28 +190,70 @@ class SourceManager:
                 if known is None:
                     self._add_file(episode_id, "video", video, digest, stat)   # same content, new location
             status = "duplicate"
-        added = []
-        for sub in subtitles:
-            sub_digest = sha256_file(sub)
-            with self.ws.store.transaction():
-                exists = store.one("SELECT 1 FROM source_files WHERE episode_id=? AND kind='subtitle' AND sha256=?",
-                                   (episode_id, sub_digest))
-                if exists is None:
-                    # Same path, new content: the old record no longer describes the file on disk.
-                    store.conn.execute("UPDATE source_files SET status='superseded' WHERE episode_id=? AND "
-                                       "kind='subtitle' AND path=? AND sha256<>?",
-                                       (episode_id, str(sub.resolve()), sub_digest))
-                    self._add_file(episode_id, "subtitle", sub.resolve(), sub_digest, sub.stat(),
-                                   language=subtitle_language(video, sub), fmt=sub.suffix.lower().lstrip("."))
-                    added.append(sub.name)
-                else:
-                    store.conn.execute("UPDATE source_files SET status='active' WHERE episode_id=? AND "
-                                       "kind='subtitle' AND sha256=?", (episode_id, sub_digest))
+        added = self._register_subtitles(episode_id, video, subtitles)
         if status == "duplicate" and added:
             status = "updated"
-            store.invalidate_stages(episode_id, ["subtitles", "align"])
         message = "" if status != "duplicate" else f"already imported as {episode_id}"
         return ImportOutcome(str(video), status, episode_id, [s.name for s in subtitles], message)
+
+    def _register_subtitles(self, episode_id: str, video: Path | None, subtitles: list[Path]) -> list[str]:
+        """Register subtitle files (new content = new transcript revision). Originals are only read."""
+        store = self.ws.store
+        added, changed = [], False
+        for sub in subtitles:
+            sub = sub.resolve()
+            sub_digest = sha256_file(sub)
+            with store.transaction():
+                exists = store.one("SELECT id, status FROM source_files WHERE episode_id=? AND kind='subtitle' AND "
+                                   "sha256=?", (episode_id, sub_digest))
+                # Same path, other content: the other record no longer describes the file on disk.
+                cur = store.conn.execute("UPDATE source_files SET status='superseded' WHERE episode_id=? AND "
+                                         "kind='subtitle' AND path=? AND sha256<>? AND status='active'",
+                                         (episode_id, str(sub), sub_digest))
+                changed |= cur.rowcount > 0
+                if exists is None:
+                    language = subtitle_language(video, sub) if video else None
+                    self._add_file(episode_id, "subtitle", sub, sub_digest, sub.stat(), language=language,
+                                   fmt=sub.suffix.lower().lstrip("."))
+                    added.append(sub.name)
+                    changed = True
+                elif exists["status"] != "active":
+                    store.conn.execute("UPDATE source_files SET status='active', size_bytes=?, mtime_ns=? WHERE id=?",
+                                       (sub.stat().st_size, sub.stat().st_mtime_ns, exists["id"]))
+                    changed = True
+            row = store.one("SELECT id FROM source_files WHERE episode_id=? AND kind='subtitle' AND sha256=?",
+                            (episode_id, sub_digest))
+            rev_id = register_revision(store, episode_id, row["id"], sub)
+            if exists is not None and exists["status"] != "active":
+                # Content returned to an earlier revision: verification must be confirmed again.
+                rev = store.one("SELECT review_state FROM transcript_revisions WHERE id=?", (rev_id,))
+                with store.transaction():
+                    store.conn.execute("UPDATE transcript_revisions SET review_state='RAW', verified_at=NULL "
+                                       "WHERE id=?", (rev_id,))
+                    store.conn.execute("INSERT INTO transcript_review_events(revision_id, from_state, to_state, actor, "
+                                       "note, created_at) VALUES (?,?,?,?,?,?)",
+                                       (rev_id, rev["review_state"], "RAW", "system",
+                                        "the file content returned to this revision; review again", now()))
+                added.append(sub.name)
+        if changed:
+            store.invalidate_stages(episode_id, ["subtitles", "align"])
+            apply_supersession(store, episode_id)
+        return added
+
+    def refresh_subtitles(self, episode_id: str) -> dict:
+        """Re-hash the registered subtitle files of an episode and register any changed content as a new
+        revision. The files are only read; nothing is written to them."""
+        paths, missing = [], []
+        for row in self.ws.store.query("SELECT DISTINCT path FROM source_files WHERE episode_id=? AND kind='subtitle' "
+                                       "AND status='active'", (episode_id,)):
+            path = Path(row["path"])
+            (paths if path.is_file() else missing).append(path)
+        before = self.ws.store.one("SELECT COUNT(*) FROM transcript_revisions WHERE episode_id=?", (episode_id,))[0]
+        added = self._register_subtitles(episode_id, None, paths)
+        after = [dict(r) for r in self.ws.store.query("SELECT revision, sha256, review_state FROM transcript_revisions "
+                                                        "WHERE episode_id=? ORDER BY revision", (episode_id,))]
+        return {"checked": [p.name for p in paths], "missing": [p.name for p in missing], "changed": added,
+                "new_revisions": len(after) - before, "revisions": after}
 
     def _add_file(self, episode_id: str, kind: str, path: Path, digest: str, stat: os.stat_result,
                   language: str | None = None, fmt: str | None = None) -> None:
@@ -223,7 +266,8 @@ class SourceManager:
         """Return problems if any registered original changed or vanished (originals are never written)."""
         problems = []
         for row in self.ws.store.query("SELECT kind, path, sha256, size_bytes, mtime_ns FROM source_files "
-                                       "WHERE episode_id=? AND kind IN ('video','subtitle')", (episode_id,)):
+                                       "WHERE episode_id=? AND kind IN ('video','subtitle') AND status='active'",
+                                       (episode_id,)):
             path = Path(row["path"])
             if not path.is_file():
                 problems.append(f"{row['kind']} missing: {path.name}")

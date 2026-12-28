@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -218,6 +218,127 @@ MIGRATIONS: dict[int, str] = {
     ALTER TABLE source_files ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
     CREATE INDEX source_files_path ON source_files(episode_id, kind, path);
     """,
+    # v3 (V0.3): transcript revisions + human review lifecycle, learning stages, knowledge records,
+    # findings, evidence coverage and comprehension results. Existing subtitle rows become revisions
+    # by the Python step in ProjectStore.migrate (cue text is snapshotted so provenance survives reruns).
+    3: """
+    CREATE TABLE transcript_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        source_file_id INTEGER NOT NULL UNIQUE REFERENCES source_files(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL,                 -- 1, 2, ... per episode
+        sha256 TEXT NOT NULL,
+        short_id TEXT NOT NULL,
+        cue_count INTEGER NOT NULL DEFAULT 0,
+        review_state TEXT NOT NULL DEFAULT 'RAW'
+            CHECK (review_state IN ('RAW', 'HUMAN_REVIEW', 'HUMAN_VERIFIED', 'REVISED')),
+        previous_revision_id INTEGER REFERENCES transcript_revisions(id),
+        registered_at TEXT NOT NULL,
+        verified_at TEXT,
+        UNIQUE (episode_id, revision)
+    );
+    CREATE TABLE transcript_revision_cues (
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        cue_id TEXT NOT NULL,
+        start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        raw_text TEXT NOT NULL,
+        PRIMARY KEY (revision_id, seq)
+    );
+    CREATE INDEX idx_revision_cues_id ON transcript_revision_cues(cue_id);
+    CREATE TABLE transcript_review_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        from_state TEXT, to_state TEXT NOT NULL,
+        actor TEXT NOT NULL CHECK (actor IN ('user', 'system')),
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE learning_stages (
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        stage_key TEXT NOT NULL,                   -- visual:g01, synthesis:s01, comprehension:answers, ...
+        pass_names TEXT NOT NULL,                  -- logical passes covered, e.g. "2,3"
+        status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'complete', 'failed', 'paused',
+                                                'rejected', 'interrupted', 'stale')),
+        fingerprint TEXT,
+        transcript_revision_id INTEGER REFERENCES transcript_revisions(id),
+        depends_on_transcript INTEGER NOT NULL,
+        task_id TEXT,
+        result_path TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (episode_id, stage_key)
+    );
+    CREATE TABLE knowledge_records (
+        id TEXT PRIMARY KEY,                       -- KNW-<src12>-<hash10>
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        claim_class TEXT NOT NULL,
+        statement TEXT NOT NULL,
+        source_video_sha256 TEXT NOT NULL,
+        transcript_revision_id INTEGER REFERENCES transcript_revisions(id),
+        stage_key TEXT NOT NULL,
+        record_json TEXT NOT NULL,
+        validation_status TEXT NOT NULL CHECK (validation_status IN
+            ('unvalidated', 'supported', 'flagged', 'rejected', 'needs_revalidation', 'superseded')),
+        validation_json TEXT NOT NULL DEFAULT '{}',
+        record_version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_knowledge_episode ON knowledge_records(episode_id, kind);
+    CREATE TABLE knowledge_evidence (
+        knowledge_id TEXT NOT NULL REFERENCES knowledge_records(id) ON DELETE CASCADE,
+        evidence_id TEXT NOT NULL,
+        PRIMARY KEY (knowledge_id, evidence_id)
+    );
+    CREATE TABLE knowledge_status_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        knowledge_id TEXT NOT NULL,
+        from_status TEXT, to_status TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE findings (
+        id TEXT PRIMARY KEY,                       -- FND-<src12>-<hash10>
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        classification TEXT NOT NULL CHECK (classification IN ('suspected_transcript_issue',
+            'visual_narration_discrepancy', 'internal_instructional_contradiction', 'cross_source_contradiction',
+            'unresolved_ambiguity')),
+        statement TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        origin TEXT NOT NULL,                      -- ai:<stage_key> | deterministic | legacy:<task>
+        transcript_revision_id INTEGER REFERENCES transcript_revisions(id),
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'stale', 'rejected', 'resolved_by_revision', 'superseded')),
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE evidence_coverage (
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        evidence_id TEXT NOT NULL,
+        importance TEXT NOT NULL CHECK (importance IN ('CRITICAL', 'SUPPORTING', 'CONTEXTUAL', 'REDUNDANT')),
+        importance_reason TEXT NOT NULL,
+        supplied_in TEXT NOT NULL DEFAULT '[]',
+        accessed_in TEXT NOT NULL DEFAULT '[]',
+        described_in TEXT NOT NULL DEFAULT '[]',
+        cited_by TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (episode_id, evidence_id)
+    );
+    CREATE TABLE comprehension_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        case_id TEXT NOT NULL,
+        case_json TEXT NOT NULL,
+        answer_json TEXT,
+        outcome TEXT NOT NULL,
+        knowledge_fingerprint TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    """,
 }
 
 
@@ -256,8 +377,12 @@ class ProjectStore:
         if not path.is_file():
             raise StoreError(f"no project database at {path}")
         store = cls(path)
-        store.migrate()
-        store.recover_interrupted()
+        try:
+            store.migrate()
+            store.recover_interrupted()
+        except BaseException:
+            store.close()
+            raise
         return store
 
     def close(self) -> None:
@@ -278,6 +403,8 @@ class ProjectStore:
             with self.transaction():
                 for statement in _split_sql(MIGRATIONS[version]):
                     self.conn.execute(statement)
+                if version == 3:
+                    self._backfill_revisions()
                 self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
                                   (str(version),))
 
@@ -287,7 +414,39 @@ class ProjectStore:
                 "UPDATE stages SET status='interrupted', finished_at=? WHERE status='running'", (now(),))
             self.conn.execute("UPDATE runs SET status='interrupted', finished_at=? WHERE status='running'", (now(),))
             self.conn.execute("UPDATE ai_tasks SET status='interrupted', updated_at=? WHERE status='running'", (now(),))
+            if self.schema_version() >= 3:
+                self.conn.execute("UPDATE learning_stages SET status='interrupted', updated_at=? WHERE status='running'",
+                                  (now(),))
         return cursor.rowcount
+
+    def _backfill_revisions(self) -> None:
+        """v3 migration step: register every existing subtitle file as a transcript revision (RAW, or REVISED
+        when superseded) and snapshot the cues that are currently stored for it. No state is inferred as
+        human-verified: verification only ever comes from an explicit user command."""
+        stamp = now()
+        counters: dict[str, int] = {}
+        previous: dict[str, int] = {}
+        for row in self.conn.execute("SELECT * FROM source_files WHERE kind IN ('subtitle', 'embedded_subtitle') "
+                                     "ORDER BY episode_id, id").fetchall():
+            ep = row["episode_id"]
+            counters[ep] = counters.get(ep, 0) + 1
+            state = "REVISED" if row["status"] == "superseded" else "RAW"
+            cur = self.conn.execute(
+                "INSERT INTO transcript_revisions(episode_id, source_file_id, revision, sha256, short_id, review_state, "
+                "previous_revision_id, registered_at) VALUES (?,?,?,?,?,?,?,?)",
+                (ep, row["id"], counters[ep], row["sha256"], row["short_id"], state, previous.get(ep),
+                 row["registered_at"]))
+            rev_id = int(cur.lastrowid)
+            previous[ep] = rev_id
+            cues = self.conn.execute("SELECT * FROM subtitle_segments WHERE source_file_id=? ORDER BY seq",
+                                     (row["id"],)).fetchall()
+            for c in cues:
+                self.conn.execute("INSERT INTO transcript_revision_cues VALUES (?,?,?,?,?,?,?)",
+                                  (rev_id, c["seq"], c["id"], c["start_ms"], c["end_ms"], c["text"], c["raw_text"]))
+            self.conn.execute("UPDATE transcript_revisions SET cue_count=? WHERE id=?", (len(cues), rev_id))
+            self.conn.execute("INSERT INTO transcript_review_events(revision_id, from_state, to_state, actor, note, "
+                              "created_at) VALUES (?,?,?,?,?,?)",
+                              (rev_id, None, state, "system", "registered by schema v3 migration", stamp))
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

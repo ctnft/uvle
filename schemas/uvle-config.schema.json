@@ -472,6 +472,66 @@
         }
       }
     },
+    "learning": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "visual_group_max_frames": {
+          "type": "integer",
+          "description": "Frames per visual-understanding call (chronological groups; smaller groups improve per-frame inspection).",
+          "default": 18,
+          "minimum": 1,
+          "maximum": 40
+        },
+        "synthesis_reference_frames": {
+          "type": "integer",
+          "description": "Critical frames re-attached to a synthesis call so the model can check visual claims.",
+          "default": 8,
+          "minimum": 0,
+          "maximum": 24
+        },
+        "require_human_verified_transcript": {
+          "type": "boolean",
+          "description": "Transcript-dependent learning passes run only on a HUMAN_VERIFIED transcript revision.",
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        },
+        "require_critical_coverage": {
+          "type": "boolean",
+          "description": "An episode is never marked learned while CRITICAL evidence is uninspected.",
+          "default": true,
+          "const": true,
+          "x-uvle-locked": true
+        },
+        "verify_file_access": {
+          "type": "boolean",
+          "description": "Read Claude Code's tool-use events (stream-json) to verify which attached files were actually opened.",
+          "default": true
+        },
+        "max_followup_calls": {
+          "type": "integer",
+          "description": "Supervised extra calls per learning run for uninspected critical frames or validated reinspection requests.",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 10
+        },
+        "min_observation_chars": {
+          "type": "integer",
+          "description": "Shortest frame description counted as a meaningful observation.",
+          "default": 20,
+          "minimum": 5,
+          "maximum": 400
+        },
+        "max_comprehension_cases": {
+          "type": "integer",
+          "description": "Upper bound on synthetic comprehension cases per episode.",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
     "batch": {
       "type": "object",
       "additionalProperties": false,
