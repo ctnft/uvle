@@ -1,9 +1,15 @@
 # Proposed ADR-026: Budget-Bounded Supervised Learning Session
 
-**Status: PROPOSED.** Not accepted, not implemented, not active. No invariant, configuration field, CLAUDE.md rule or
-code path has been changed for this proposal. Adopting it requires the user's explicit approval of this ADR,
-including the rule amendments in §6. Until then the current model (§2) applies in full: one episode per supervised
-run, `ai.unattended_batch = false`.
+**Status: DESIGN FINAL, NOT APPROVED FOR IMPLEMENTATION.** The user approved the direction (2026-12-29, V0.3.1
+directive §12) and asked for the design to be finalized only. §3.5–§3.7 complete it:
+- persistence across interruptions;
+- resume approval;
+- the queue of non-blocking findings.
+
+Nothing is implemented. No invariant, configuration field, CLAUDE.md rule or code path has been changed. CLAUDE.md
+rule 12 and `require_supervision` stay exactly as they are until the user approves this final ADR for
+implementation, including the rule amendments in §6. Implementation belongs to V0.3.2 and has not started. Until
+then the current model (§2) applies in full: one episode per supervised run, `ai.unattended_batch = false`.
 
 ## 1. Context
 
@@ -15,6 +21,9 @@ routine task, while keeping supervision meaningful.
 - At the measured density of about 5.4 calls per source minute, a collection of 100 such episodes extrapolates to
   roughly 1,400 calls. This is an extrapolation, not a measurement. V0.3.1 efficiency work is expected to change it.
 - Under the current model, every run needs a separate `--yes` approval, and every episode needs its own run.
+- V0.3.1 measurement correction. The CLI's `num_turns` is not a count of model round trips. One visual call reported
+  15 turns although all 13 of its Reads were requested in a single assistant message. Budgets in this ADR are
+  therefore expressed in calls and per-category tokens, never in turns.
 
 ## 2. Current supervision model
 
@@ -87,8 +96,9 @@ The session pauses, records the reason, and starts nothing further when any of t
 9. The session expires.
 10. The user cancels the session.
 
-Resuming after a pause needs a user command (`uvle session resume <id> --yes`). Conditions 5, 8 and 9 cannot be
-resumed and need a new session.
+Resuming after a pause needs a user command (`uvle session resume <id> --yes`). Conditions 5, 8, 9 and 10 cannot
+be resumed and need a new session. Condition 1 needs an extension, which is a new approval. The full table is in
+§3.6. An interruption of the process is an additional pause reason (§3.5).
 
 ### 3.4 Prohibitions (unchanged and restated)
 
@@ -98,6 +108,91 @@ resumed and need a new session.
   login, with no API key (ADR-003, ADR-013).
 - No attempt to bypass Claude Code subscription limits. No `--bare`, no API, no browser automation.
 - No change to the tools available to the model.
+
+### 3.5 Persistence across interruptions
+
+A session is durable state in the workspace database. It never lives in process memory alone.
+
+| Record | Content | Mutability |
+|---|---|---|
+| `learning_sessions` | session id (SHA-256 of the canonical manifest JSON); the manifest itself; approval time; expiry; current state (`approved`, `running`, `paused`, `completed`, `cancelled`, `expired`, `void`) with the pause reason | state column only; the manifest is never edited |
+| `session_events` | approval, start, task start and end, pause with reason, resume, extension, cancel, expiry, void | append-only |
+| `session_budget` | one row per task: projected and actual cost in every declared dimension (calls, each token category separately, wall time, disk bytes, retries, reinspection) | append-only; remaining budget is always recomputed from it |
+| `ai_calls.session_id` | links every call to its session (a migration, never an edit of an applied one) | set on insert |
+
+- The approved manifest is stored in the database at approval. Editing or deleting the manifest file afterwards
+  changes nothing: the stored copy and its hash govern.
+- **Interruption** covers a process crash, a killed terminal, Ctrl-C, sleep or a reboot. The existing crash
+  recovery marks the in-flight task and call as interrupted. A call that was started counts against the budget,
+  whatever its outcome. The session moves to `paused` with reason `interrupted`.
+- **Nothing resumes by itself.** UVLE has no scheduler and no automatic re-check, and no wake-up timer is set after a
+  usage limit.
+- Each task stays checkpointed through the existing stage machinery (fingerprints, ADR-024 plan membership,
+  validation and coverage). A resumed session starts at the next incomplete task and never repeats a completed
+  one.
+- `uvle session status <id>` is a read-only view (ADR-025): state, events, budget used and remaining per dimension,
+  and open review items.
+
+### 3.6 Resume approval
+
+Every resume is a new, explicit user action: `uvle session resume <id> --yes`, run by the user. It is recorded as
+an event. Claude Code never resumes, extends or re-approves a session on the user's behalf. A resume reconfirms the
+existing manifest; it never widens it. Before the first task after a resume, UVLE re-checks all of the following
+and refuses on any mismatch:
+- the stored manifest hash;
+- expiry;
+- each listed episode's source SHA-256 and current transcript revision;
+- prompt and schema versions;
+- locked configuration fields;
+- the subscription login (preflight).
+
+| Pause reason | Resumable with `session resume --yes` | What must happen first |
+|---|---|---|
+| interrupted | yes | nothing; the interrupted call already counts |
+| usage limit | yes | the user decides that the provider limit has reset; there is no automatic retry |
+| budget exhausted (any dimension) | no | an **extension**: a new approval event with its own manifest hash and new limits |
+| transcript verification missing | yes | the user verifies the revision (`uvle transcript verify … --yes`) |
+| CRITICAL coverage insufficient | yes | the shortfall is resolved (reinspection within the allowance, or an extension) |
+| blocking human decision | yes | the decision is recorded (`uvle adjudicate record … --yes`) |
+| non-recoverable validation failure | yes, with that task skipped and recorded | the user acknowledges the failure; the task stays failed |
+| open non-blocking items above the cap (§3.7) | yes | the user reviews items until the count is under the cap |
+| security violation | no (session becomes `void`) | investigation; a new session |
+| scope changed | no (`void`) | a new session over the new scope |
+| expired | no | a new session |
+| cancelled | no | a new session |
+
+### 3.7 Queue of non-blocking findings
+
+Findings that need a human but should not stop independent work go to a `review_items` queue (append-only status
+history; per-episode and per-session views). Each item records:
+- its class;
+- the episode and the task that raised it;
+- its evidence ids;
+- whether it blocks;
+- status: `open`, `decided` or `deferred_by_user`.
+
+Whether an item blocks is decided by a **fixed class policy** in code. A manifest cannot relax it.
+
+| Class | Blocking | What it blocks |
+|---|---|---|
+| security violation, unexpected tool, read outside the task directory | yes | the whole session (void) |
+| transcript not HUMAN_VERIFIED | yes | that episode's transcript-dependent tasks |
+| CRITICAL frame uninspected after the reinspection allowance | yes | that episode's synthesis, comprehension and learned status |
+| contradiction between evidence affecting a record cited by a pending task | yes | the dependent tasks of that episode |
+| `suspected_transcript_issue` | no | nothing; queued for the user (never corrected; rule 17) |
+| flagged knowledge record (including an ambiguous numeric anchor) | no | nothing in V0.3; excluded from executable parameters and Skills until decided |
+| citation or verdict-classification deficiency in comprehension | no | nothing; reported separately (ADR-027) |
+| non-CRITICAL coverage gap, reinspection request beyond the allowance | no | nothing; queued |
+
+- Independent tasks continue while non-blocking items are open. Tasks that depend on a blocking item wait. The
+  rest of the session continues where the class policy allows (for example, other episodes).
+- Items are never resolved automatically and never decided by Claude Code. Decisions use the existing human paths:
+  `uvle adjudicate record --yes` and `uvle transcript verify --yes`.
+- To prevent silent accumulation, the manifest declares `max_open_review_items`, with a per-episode and a session
+  cap. Exceeding it pauses the session (§3.6).
+- At every pause and at completion, `session status` lists the open items, oldest first, by class.
+- An episode is never reported as learned while a blocking item for it is open. Open non-blocking items appear in
+  its report.
 
 ## 4. Consequences
 
@@ -157,10 +252,13 @@ resumed and need a new session.
     `session.max_duration_hours_ceiling`, `session.max_disk_growth_mb_ceiling`.
   - `ai.max_calls_per_run` keeps its meaning for single-episode runs.
 
-## 7. Decisions requested from the user
+## 7. Decisions requested from the user (before any V0.3.2 implementation)
 
-1. Approve, amend or reject this ADR.
-2. If approved: the exact replacement wording for CLAUDE.md rule 12 and the Commands section.
-3. Ceiling values (proposed starting points: at most 10 episodes and at most 150 calls per session, expiry at most
-   24 h). These are placeholders to be set after V0.3.1 measurements.
-4. Whether non-blocking review items may stay pending while independent tasks proceed (§3.1 Review requirements).
+1. Approve this final design for implementation, amend it, or reject it.
+2. If approved, the exact replacement wording for CLAUDE.md rule 12 and the Commands section (§6 proposes text).
+3. Ceiling values. Proposed starting points: at most 10 episodes, 150 calls and 24 h per session. V0.3.1 did not
+   change the call count per episode (14 for Episode 91), so these stay placeholders.
+4. Confirm the resume table (§3.6), in particular that a budget exhaustion always needs an extension rather than
+   a plain resume.
+5. Confirm the class policy (§3.7) and a default for `max_open_review_items`. Proposed: 20 per episode, 100 per
+   session.

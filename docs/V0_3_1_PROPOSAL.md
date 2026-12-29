@@ -5,6 +5,12 @@ user approval. The original audit is docs/SCALABILITY_AUDIT.md, kept unchanged a
 revises its §5 "V0.3.1" and answers findings S1–S8 there. Long videos, adaptive depth and the review queue are in
 docs/SCALABLE_LEARNING_ARCHITECTURE.md. Supervision is in docs/adr/PROPOSED_ADR_026_BUDGET_BOUNDED_SESSION.md.
 
+> **Measurement correction (V0.3.1, 2026-12-29).** This proposal read the CLI's `num_turns` (about Reads + 2) as
+> one Read per round trip. V0.3.1 instrumentation showed that the unchanged prompt already requested all 13 Reads of
+> a group in one assistant message, while `num_turns` was still 15. The turn-reduction premise below is therefore
+> not supported. The grouped-reads variant gave no measurable benefit and is not adopted. Results:
+> docs/reports/V0_3_1_ACCEPTANCE_REPORT.md. The text below is kept as the original proposal.
+
 Labels used in this document:
 * **BASELINE** — measured from stored artifacts.
 * **IMPLEMENTED** — in the working tree.

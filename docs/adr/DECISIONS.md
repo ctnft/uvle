@@ -435,3 +435,69 @@ can still be deficient in citation or verdict classification.
     clarification), 1 rejected as operational knowledge, 1 confirmed supported.
   - The coverage resolution is acknowledged.
 * Store `SCHEMA_VERSION` is 6. Migration 6 only adds the table.
+
+## ADR-028: V0.3.1 instrumentation, snapshot-scoped memoization, verified hard links, isolated experiments (2026-12-29, accepted with V0.3.1)
+
+**Context.** The scalability audit found that a learning call's cost is dominated by turns (one Read per turn) and
+repeated cached context, and that planning repeats deterministic work. V0.3.1 measures before it optimizes.
+
+**Decision.**
+1. **Instrumentation.** `classify_stream` groups `tool_use` blocks by assistant message id (events of one message
+   are merged; events without an id are never merged by guess). `ai_calls.usage_json` and `call-N.json` store
+   `tool_groups`. `uvle learn metrics` is a read-only view: per scope (run, kind, prompt version) it reports turns,
+   tool requests per message, token categories (never summed), wall time, frames, payload bytes, validator results
+   and logical vs physical storage. Several tool requests in one message are not evidence of concurrent execution,
+   which the CLI output does not show; it is never inferred, neither from grouping nor from turn counts.
+2. **Snapshot-scoped memoization.** `ProjectStore.snapshot_token()` = (`PRAGMA data_version`, `total_changes`,
+   rollback generation). The engine reuses `visual_stages` and `accepted_observations` only while the token, the
+   loaded manifest and the transcript revision are unchanged, and only if nothing was written while the value was
+   computed. Every view starts a new snapshot, so tampering with a stored output between two views of one engine is
+   still detected. Frame entries are cached per loaded manifest and returned as copies. Group status reads stage
+   rows with one query instead of one per group. Results are identical with and without memoization (tested).
+3. **Task frames.** `ai.task_frames = "copy" | "hardlink"` (default `copy`). Both verify the evidence file against
+   its recorded SHA-256 before use (a mismatch blocks the package) and place the frame atomically (temp + replace);
+   `hardlink` falls back to a copy where links are unavailable. Frame extraction now writes new files and replaces
+   the target instead of rewriting it, so a re-extraction never changes bytes already linked into a package. The
+   model's tools stay read-only (ADR-022). Pipeline stage versions are unchanged: extraction output is identical.
+4. **Experiments.** `uvle workspace clone` makes an isolated copy (SQLite backup API; no reports or backups).
+   `uvle learn experiment` runs one visual call on a recorded group with a named variant: only in a copy, only for
+   a group with a recorded completion under the recorded plan (resolution happens in a view, so a different
+   grouping configuration is refused instead of recorded), one attempt, writes `ai/experiments/` and the call
+   ledger only. Variants carry their own prompt version (`learn-visual-v1+grouped-reads-x1`); the production
+   prompt and `VISUAL_PROMPT_VERSION` are unchanged.
+
+**Consequences.** Simulated planning benchmark (`benchmarks/learn_plan_scaling.py`): `plan()` on a 2-hour workload
+from 68.9 s (38,364 output hashes) to 0.74 s (276 = one per group). Experiment results and the decision on any
+production prompt change are reported in the V0.3.1 acceptance report; none is adopted automatically.
+
+**Amendment (V0.3.1 final verification).**
+- **Wider memo key.** The memo key also covers the configuration values and the manifest file on disk. Every
+  memoized value records the stored files it was derived from (size, mtime and file id, taken before the read), so
+  an external change with no database write is seen. Signatures are re-checked once per read-only scope and on
+  every use outside one.
+- **Post-task integrity check.** After each task, packaged frames and their evidence files are re-hashed. A
+  mismatch fails the task (`evidence integrity failure`, `integrity.json`). This detects a change after it
+  happened; it does not prevent one.
+- **Hardlink default.** `hardlink` stays optional and experimental, and `copy` stays the default (owner decision).
+- **Combined experiments.** Experiments may combine adjacent base groups into one ephemeral task
+  (`learn-experiment-v2`). Membership and plans are unchanged.
+- **Accepted** by the owner as Performance Engineering and Instrumentation.
+
+## ADR-029: Every model call needs an explicit `--yes` (2026-12-29, V0.3.1)
+
+**Context.** `require_supervision` accepted an attached terminal (`sys.stdin.isatty()`) in place of `--yes`. On
+Windows a standard input redirected from `NUL` reports `isatty() == True`. A command run without `--yes` as a
+pre-flight check therefore made one model call (V0.3.1 arm 3). The call was within the authorized budget and
+scope, but it was not intended at that moment.
+
+**Decision.**
+- Every model-call command needs `--yes`, and a terminal alone is never a confirmation. The `interactive`
+  argument is kept for callers and ignored.
+- The deterministic suite refuses to start any `claude` executable (`tests/__init__.py`, at `subprocess.Popen`)
+  unless `UVLE_LIVE_CLAUDE=1`.
+
+**Consequences.**
+- This strengthens supervision and weakens nothing.
+- Scripts and people must always pass `--yes` for `pilot`, `learn run|resume|experiment`, `comprehension test`
+  and `selftest ai4|learn`.
+- Inspection commands are unaffected.
