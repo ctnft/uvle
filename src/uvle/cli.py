@@ -58,6 +58,10 @@ def _add_v02_commands(commands) -> None:
     wsub = ws.add_subparsers(dest="workspace_command", required=True)
     create = wsub.add_parser("create", help="Create a workspace under paths.workspaces_dir")
     create.add_argument("name", help="lowercase letters, digits and hyphens (3-64 chars)")
+    clone = wsub.add_parser("clone", help="Isolated copy of a workspace for experiments (evidence, task packages, "
+                                          "database snapshot; not reports or backups)")
+    clone.add_argument("source")
+    clone.add_argument("name", help="Name of the copy")
     lst = wsub.add_parser("list", help="List workspaces")
     lst.add_argument("--json", action="store_true")
 
@@ -185,6 +189,7 @@ def _add_v03_commands(commands) -> None:
     for name, text in (("plan", "Stages, their state and the calls still needed (no AI)"),
                        ("status", "Same as plan: stage states, staleness, coverage, completion"),
                        ("coverage", "Evidence coverage per frame (no AI)"),
+                       ("metrics", "Workload metrics from stored call records and task artifacts (read-only, no AI)"),
                        ("run", "Run the learning passes for one episode (supervised; needs --yes)"),
                        ("resume", "Continue from the last valid checkpoint (supervised; needs --yes)")):
         p = ep(lesub.add_parser(name, help=text))
@@ -195,10 +200,21 @@ def _add_v03_commands(commands) -> None:
                             "stages become stale and are relearned)")
         if name == "coverage":
             p.add_argument("--all", action="store_true", help="List inspected frames too")
+        if name == "metrics":
+            p.add_argument("--run", type=int, help="Only calls of this run id")
+            p.add_argument("--calls", action="store_true", help="Also list every call")
         if name in ("run", "resume"):
             p.add_argument("--yes", action="store_true", help="Confirm you are supervising this run")
             p.add_argument("--max-calls", type=int, default=12, help="Calls allowed (capped by ai.max_calls_per_run)")
             p.add_argument("--only", choices=("visual", "synthesis", "comprehension"), help="Run one stage type")
+    lx = ep(lesub.add_parser("experiment", help="One supervised visual call on a recorded group, with a packaging "
+                                                "variant, in an isolated workspace copy (needs --yes; one attempt; "
+                                                "never changes learned state)"))
+    lx.add_argument("--stage", required=True, nargs="+",
+                    help="A defined visual group, e.g. visual:g04; several adjacent base groups (visual:g04 "
+                         "visual:g05) are combined into one ephemeral experiment task")
+    lx.add_argument("--variant", required=True, choices=("current", "grouped-reads"))
+    lx.add_argument("--yes", action="store_true", help="Confirm you are supervising this call")
 
     kn = commands.add_parser("knowledge", help="Knowledge records (read-only views and deterministic validation)")
     knsub = kn.add_subparsers(dest="knowledge_command", required=True)

@@ -19,10 +19,11 @@ preflight, ledger). A usage limit pauses; ``uvle learn resume`` continues from t
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -63,6 +64,57 @@ class Stage:
     note: str = ""
 
 
+def place_frame(src: Path, target: Path, expected_sha: str | None, mode: str) -> str:
+    """Put one evidence frame into a task package; returns ``linked``, ``copied`` or ``kept``.
+
+    The source must still match the SHA-256 recorded for it, otherwise the package is refused (the evidence changed
+    after preprocessing; nothing is invented or silently substituted). ``hardlink`` shares the immutable evidence
+    file: the model's tools are read-only (ADR-022) and evidence writers replace files instead of rewriting them,
+    so neither side can change the other's bytes. Links fall back to a copy where they are unavailable (another
+    volume, a filesystem without links, a permission error). The target appears atomically (temp file + replace)."""
+    if expected_sha is None or sha256_file(src) != expected_sha:
+        raise LearningBlocked(f"evidence file {src.name} no longer matches its recorded SHA-256: run `uvle preprocess`")
+    if target.is_file() and sha256_file(target) == expected_sha:
+        return "kept"
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    tmp.unlink(missing_ok=True)
+    how = "copied"
+    try:
+        if mode == "hardlink":
+            try:
+                os.link(src, tmp)
+                how = "linked"
+            except (OSError, NotImplementedError):
+                tmp.unlink(missing_ok=True)
+        if how == "copied":
+            shutil.copyfile(src, tmp)
+        if sha256_file(tmp) != expected_sha:
+            raise LearningBlocked(f"evidence file {src.name} changed while it was placed in the task package")
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return how
+
+
+def package_changes(placed: list[tuple[Path, Path, str]]) -> list[str]:
+    """Frames whose packaged copy or evidence file no longer has the SHA-256 it was packaged with (checked after a
+    task ran). This detects a modification after it happened; it cannot prevent one."""
+    changed = []
+    for src, target, sha in placed:
+        for role, path in (("package", target), ("evidence", src)):
+            if not path.is_file() or sha256_file(path) != sha:
+                changed.append(f"{role} file {path.name} changed")
+    return changed
+
+
+def _file_signature(path: Path) -> tuple | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev)
+
+
 def _task_dir_name(episode_id: str, key: str, fp: str) -> str:
     return f"learn-{episode_id[4:]}-{key.replace(':', '-')}-{fp[:8]}"
 
@@ -74,6 +126,14 @@ class LearningEngine:
         self.short = episode_id[4:]
         self.cfg = ws.config
         self._proposed_plans: set[str] = set()
+        self._memo_token: tuple | None = None
+        self._memo_values: dict[str, tuple] = {}
+        self._watching: dict[Path, tuple] | None = None
+        self._epoch = self._epochs = 0
+        self._cfg_fp = ""
+        self._entries: dict[str, dict] = {}
+        self.placements: dict[str, int] = {"linked": 0, "copied": 0, "kept": 0}
+        self._packaged: dict[str, list[tuple[Path, Path, str]]] = {}
         # The domain an episode is learned under is persisted (ADR-025): omitting --domain uses it, and a
         # different explicit domain is refused unless the caller deliberately changes it.
         active = ws.config.get("domain", "active")
@@ -103,6 +163,55 @@ class LearningEngine:
         self.importance = coverage.classify(self.manifest["frames"], grid, self.cfg.get("visual", "dedup_cell_threshold"))
         self.analysis_fps = grid.fps if grid is not None else self.cfg.get("visual", "analysis_fps")
         self.revision = rv.current_revision(self.store, self.episode_id)
+        self._entries, self._memo_token, self._memo_values = {}, None, {}
+
+    # -- snapshot-scoped memoization (V0.3.1) ------------------------------------------------------------
+    def _token(self) -> tuple:
+        manifest = self.ws.episode_dir(self.episode_id) / "manifest.json"
+        cfg_fp = fingerprint(self.cfg.values)
+        if cfg_fp != self._cfg_fp:                     # an in-process configuration change (tests, embedding):
+            self._entries, self._cfg_fp = {}, cfg_fp   # frame entries depend on ai.task_image
+        return (*self.store.snapshot_token(), id(self.manifest), self.revision.id if self.revision else None,
+                _file_signature(manifest), cfg_fp)
+
+    def _watch(self, path: Path) -> None:
+        """Record a file a memoized value was derived from, with its signature taken *before* it is read."""
+        if self._watching is not None and path not in self._watching:
+            self._watching[path] = _file_signature(path)
+
+    def _memo(self, name: str, compute: Callable[[], Any]) -> Any:
+        """Reuse a derived value while its inputs are unchanged (V0.3.1). Inputs are the database snapshot
+        (``ProjectStore.snapshot_token``: any write, commit by another connection or rollback), the loaded evidence
+        manifest and transcript revision (``reload``), the manifest file on disk, the configuration values, and
+        every stored output file the value was derived from (size, mtime and file id, recorded before the file was
+        read). Evidence classification is derived at ``reload`` (a new engine, as every CLI command builds, or an
+        explicit reload picks up a classification setting). A value is kept only if nothing was
+        written while it was computed. File signatures are re-checked once per read-only scope (plan, status,
+        coverage) and on every use outside one. Stored outputs are therefore re-hashed once per snapshot, not once
+        per use (plan() used to re-derive every visual group once per synthesis segment)."""
+        token = self._token()
+        hit = self._memo_values.get(name) if self._memo_token == token else None
+        if hit is not None:
+            value, deps, verified = hit
+            if verified == self._epoch != 0 or all(_file_signature(p) == sig for p, sig in deps.items()):
+                self._memo_values[name] = (value, deps, self._epoch)
+                if self._watching is not None:
+                    for p, sig in deps.items():
+                        self._watching.setdefault(p, sig)
+                return value
+        outer, self._watching = self._watching, {}
+        try:
+            value = compute()
+        finally:
+            deps, self._watching = self._watching, outer
+        if outer is not None:
+            for p, sig in deps.items():
+                outer.setdefault(p, sig)
+        if self._token() == token:
+            if self._memo_token != token:
+                self._memo_token, self._memo_values = token, {}
+            self._memo_values[name] = (value, deps, self._epoch)
+        return value
 
     def _record_domain(self) -> None:
         """Persist the domain at the start of a supervised run (first run, or a deliberate change)."""
@@ -133,6 +242,12 @@ class LearningEngine:
 
     # -- planning ----------------------------------------------------------------------------------
     def _frame_entry(self, fid: str) -> dict:
+        entry = self._entries.get(fid)
+        if entry is None:
+            entry = self._entries[fid] = self._build_frame_entry(fid)
+        return dict(entry)
+
+    def _build_frame_entry(self, fid: str) -> dict:
         f = self.frames[fid]
         imp, why = self.importance.get(fid, ("CONTEXTUAL", "unknown"))
         src = f["path"] if self.cfg.get("ai", "task_image") == "original" else (f.get("preview_path") or f["path"])
@@ -233,12 +348,18 @@ class LearningEngine:
     @contextmanager
     def _view(self):
         """Logically read-only scope (ADR-025): writes are rolled back; plans proposed inside it are forgotten."""
+        outermost = not self.store.in_view
+        if outermost:
+            self._epochs += 1                          # file signatures of memoized values are re-checked once
+            self._epoch = self._epochs                 # per read-only scope
         try:
             with self.store.view():
                 yield
         finally:
             if not self.store.in_view:
                 self._proposed_plans.clear()
+            if outermost:
+                self._epoch = 0                        # outside a view: re-checked on every use
 
     def _insert_group(self, plan_id: str, key: str, kind: str, seq: int, ids: list[str], origin: str,
                       detail: dict | None = None) -> None:
@@ -345,7 +466,12 @@ class LearningEngine:
 
     def visual_stages(self) -> list[Stage]:
         """Defined groups of the active plan (fixed membership), then follow-ups for evidence not in any group."""
+        return [replace(st) for st in self._memo("visual_stages", self._visual_stages)]
+
+    def _visual_stages(self) -> list[Stage]:
         rows = self.group_rows()
+        recorded = {r["stage_key"]: r for r in self.store.query(
+            "SELECT * FROM learning_stages WHERE episode_id=? AND stage_key LIKE 'visual:%'", (self.episode_id,))}
         stages, assigned = [], set()
         for g in rows:
             ids = json.loads(g["frame_ids_json"])
@@ -354,7 +480,7 @@ class LearningEngine:
             st = Stage(g["stage_key"], "visual", "2,3", False, "" if missing else self._visual_fp(ids),
                        {"frame_ids": ids, "plan_id": g["plan_id"], "group_kind": g["kind"],
                         **({"followup": True} if g["kind"] == "followup" else {})})
-            st.status, st.note = self._group_status(st, g, missing)
+            st.status, st.note = self._group_status(st, g, missing, recorded.get(g["stage_key"]))
             stages.append(st)
         new = sorted((f for f in self.frames if f not in assigned
                       and self.importance.get(f, ("",))[0] != "REDUNDANT"), key=lambda i: self.frames[i]["ms"])
@@ -367,11 +493,9 @@ class LearningEngine:
             stages.append(st)
         return stages
 
-    def _group_status(self, st: Stage, g: dict, missing: list[str]) -> tuple[str, str]:
+    def _group_status(self, st: Stage, g: dict, missing: list[str], row: Any) -> tuple[str, str]:
         if missing:
             return "stale", f"evidence removed: {len(missing)} frame(s) of this group are no longer in the manifest"
-        row = self.store.one("SELECT * FROM learning_stages WHERE episode_id=? AND stage_key=?",
-                             (self.episode_id, st.key))
         if row is None:
             return "pending", ""
         if row["status"] != "complete":
@@ -379,6 +503,8 @@ class LearningEngine:
         if g["status"] != "complete" or not g["output_fingerprint"] or not g["input_fingerprint"]:
             return "stale", "no verified completion is recorded for this group definition"
         result = self.ws.resolve(row["result_path"]) if row["result_path"] else None
+        if result is not None:
+            self._watch(result)
         if result is None or not result.is_file():
             return "stale", "stored output missing"
         if sha256_file(result) != g["output_fingerprint"]:
@@ -461,14 +587,18 @@ class LearningEngine:
 
     # -- packages -------------------------------------------------------------------------------------
     def _write_task(self, key: str, fp: str, package: dict, files: list[dict], instructions: str,
-                    header: str) -> tuple[str, Path, str]:
-        task_id = _task_dir_name(self.episode_id, key, fp)
-        task_dir = self.ws.path("ai", "tasks", task_id)
+                    header: str, *, base: tuple[str, ...] = ("ai", "tasks"),
+                    task_id: str | None = None) -> tuple[str, Path, str]:
+        task_id = task_id or _task_dir_name(self.episode_id, key, fp)
+        task_dir = self.ws.path(*base, task_id)
         (task_dir / "frames").mkdir(parents=True, exist_ok=True)
+        mode = self.cfg.get("ai", "task_frames")
+        placed = []
         for entry in files:
-            target = task_dir / entry["file"]
-            if not target.is_file():
-                shutil.copyfile(self.ws.resolve(entry["_src"]), target)
+            src, target = self.ws.resolve(entry["_src"]), task_dir / entry["file"]
+            self.placements[place_frame(src, target, entry["_sha"], mode)] += 1
+            placed.append((src, target, entry["_sha"]))
+        self._packaged[str(task_dir)] = placed
         text = json.dumps(package, ensure_ascii=False, indent=1)
         (task_dir / "package.json").write_text(text + "\n", encoding="utf-8")
         prompt = f"{instructions}\n\n{header}\n\n<evidence>\n{escape_for_prompt(text)}\n</evidence>\n"
@@ -490,7 +620,11 @@ class LearningEngine:
         return task_id, task_dir, prompt, {e["id"]: e for e in entries}
 
     def accepted_observations(self) -> dict[str, dict]:
-        """Latest accepted observation per frame from complete visual stages (follow-ups win)."""
+        """Latest accepted observation per frame from complete visual stages (follow-ups win). Treat as read-only:
+        the mapping is shared while the snapshot is unchanged."""
+        return self._memo("accepted_observations", self._accepted_observations)
+
+    def _accepted_observations(self) -> dict[str, dict]:
         result: dict[str, dict] = {}
         valid = self.valid_visual_keys()               # stale or superseded groups contribute nothing
         rows = self.store.query("SELECT stage_key, result_path, detail_json FROM learning_stages WHERE episode_id=? AND "
@@ -509,10 +643,12 @@ class LearningEngine:
         if not result_path:
             return None
         path = self.ws.resolve(result_path).parent / name
+        self._watch(path)
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
     def _segment_inputs(self, seg: dict) -> tuple[list[dict], list[dict], list[dict]]:
-        cues = [c for c in self.manifest["cues"] if c["id"] in set(seg["cue_ids"])]
+        wanted = set(seg["cue_ids"])
+        cues = [c for c in self.manifest["cues"] if c["id"] in wanted]
         observations = self.accepted_observations()
         frame_ids = sorted(seg["frame_ids"], key=lambda i: self.frames[i]["ms"])
         limit = self.cfg.get("learning", "synthesis_reference_frames")
@@ -590,7 +726,8 @@ class LearningEngine:
             (task_dir / f"call-{attempt}.json").write_text(json.dumps(
                 {"outcome": call.outcome, "message": redact(call.message), "schema_errors": call.schema_errors,
                  "session_id": call.session_id, "usage": call.usage, "permission_denials": call.permission_denials,
-                 "files_read": call.files_read, "tool_uses": call.tool_uses}, indent=1, default=str), encoding="utf-8")
+                 "files_read": call.files_read, "tool_uses": call.tool_uses, "tool_groups": call.tool_groups},
+                indent=1, default=str), encoding="utf-8")
             if call.outcome != "invalid_output":
                 break
             if stream and call.structured is None and "structured_output missing" in call.message:
@@ -603,6 +740,13 @@ class LearningEngine:
         assert call is not None
         status = {"complete": "complete", "usage_limit": "paused", "invalid_output": "rejected"}.get(call.outcome,
                                                                                                    "failed")
+        changed = package_changes(self._packaged.get(str(task_dir), []))
+        if changed:
+            # Detection, not prevention: the bytes changed while the task ran (a hard-linked package shares them
+            # with the evidence). The output is not accepted; the evidence must be re-preprocessed.
+            status, call.message = "failed", ("evidence integrity failure: " + "; ".join(changed))
+            (task_dir / "integrity.json").write_text(json.dumps({"changed": changed, "checked_at": now()}, indent=1),
+                                                     encoding="utf-8")
         if status == "complete" and call.structured is not None:
             (task_dir / "result.json").write_text(json.dumps(call.structured, ensure_ascii=False, indent=1), "utf-8")
         with self.store.transaction():

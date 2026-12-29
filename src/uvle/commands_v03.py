@@ -150,12 +150,89 @@ def _stage_lines(state: dict) -> list[str]:
     return lines
 
 
+def _learn_metrics(args, config, root) -> int:
+    from .learning import metrics
+    ws = _open(args, config, root, view=True)
+    try:
+        episode_id = _episode(ws, args.episode)
+        data = metrics.report(ws, episode_id, run_id=args.run)
+        if not args.calls:
+            data = {k: v for k, v in data.items() if k != "calls"}
+        lines = [f"{episode_id}  source {data['source_minutes']} min  accepted records {data['accepted_records']}  "
+                 f"({data['metrics_version']}; token categories are never summed)"]
+        for r in data["scopes"]:
+            if "kind" not in r:
+                lines.append(f"  per accepted record: input {r['input_tokens']}  cache-creation "
+                             f"{r['cache_creation_input_tokens']}  cache-read {r['cache_read_input_tokens']}  "
+                             f"output {r['output_tokens']}")
+                continue
+            t = r["tokens"]
+            lines.append(f"  run {r['run_id']} {r['kind']} [{r['prompt_version']}]: calls {r['calls']} "
+                         f"(follow-up {r['followup_calls']}, retries {r['retry_calls']})  wall {r['wall_seconds']} s  "
+                         f"turns {r['turns']} ({r['turns_per_call']}/call, {r['turns_per_frame']}/frame)  frames "
+                         f"{r['supplied_frames']}")
+            lines.append(f"      input {t['input_tokens']}  cache-creation {t['cache_creation_input_tokens']}  "
+                         f"cache-read {t['cache_read_input_tokens']}  output {t['output_tokens']} (thinking "
+                         f"{t['thinking_tokens']})  cache-read/turn {r['cache_read_per_turn']}  grouped-read ratio "
+                         f"{r['grouped_read_ratio'] if r['grouping_recorded_calls'] else 'not recorded'}"
+                         + (f"  assistant messages {r['assistant_messages']} (CLI turns are not round trips)"
+                            if r['grouping_recorded_calls'] else ""))
+        st = data["storage"]
+        lines.append(f"  storage: logical {st['combined']['logical_bytes']} B, physical {st['combined']['physical_bytes']}"
+                     f" B, amplification {st['storage_amplification_logical']}x logical / "
+                     f"{st['storage_amplification_physical']}x physical")
+        _out(data, args.json, "\n".join(lines))
+        return 0
+    finally:
+        ws.close()
+
+
+def _learn_experiment(args, config, root) -> int:
+    from .ai.pilot import require_supervision
+    from .ai.runner import AIPolicyError
+    from .learning.engine import LearningBlocked, LearningEngine
+    from .learning.experiment import prepare, run_experiment
+    from .util.hashing import fingerprint
+    from . import __version__
+    ws = _open(args, config, root)
+    try:
+        engine = LearningEngine(ws, _episode(ws, args.episode), log=(lambda m: print(m, flush=True)))
+        prepare(engine, args.stage, args.variant)       # refuses before supervision, preflight or any call
+        require_supervision(args.yes, sys.stdin.isatty(), 1, ws.config.get("ai", "unattended_batch"))
+        runner = _runner(ws, 1)                         # exactly one call: no retry, no follow-up
+        auth = runner.preflight()
+        label = "+".join(args.stage)
+        run_id = ws.store.start_run(f"learn experiment {label} {args.variant}", fingerprint(ws.config.values),
+                                    __version__)
+        print(f"supervised experiment: {engine.episode_id} {label} variant {args.variant}, budget 1 call, auth "
+              f"{auth['authMethod']}/{auth['subscriptionType']}", flush=True)
+        summary = {"status": "failed"}
+        try:
+            summary = run_experiment(engine, runner, run_id, args.stage, args.variant)
+        finally:
+            ws.store.finish_run(run_id, summary.get("status", "failed"), summary)
+        print(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
+        return 0 if summary["status"] == "complete" else 3
+    except AIPolicyError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 4
+    except LearningBlocked as exc:
+        print(f"blocked: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        ws.close()
+
+
 def cmd_learn(args, config, root) -> int:
     from .ai.pilot import require_supervision
     from .ai.runner import AIPolicyError
     from .learning.engine import LearningBlocked
     from .util.hashing import fingerprint
     from . import __version__
+    if args.learn_command == "metrics":
+        return _learn_metrics(args, config, root)
+    if args.learn_command == "experiment":
+        return _learn_experiment(args, config, root)
     ws = _open(args, config, root, view=args.learn_command in ("status", "plan", "coverage"))
     try:
         engine = _engine(ws, args)

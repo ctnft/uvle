@@ -52,6 +52,12 @@ def cmd_workspace(args, config, root) -> int:
         print(f"created workspace {ws.name} at {ws.root}")
         ws.close()
         return 0
+    if args.workspace_command == "clone":
+        from .learning.experiment import clone_workspace
+        ws = clone_workspace(args.source, args.name, config, root)
+        print(f"created isolated copy {ws.name} of {args.source} at {ws.root}")
+        ws.close()
+        return 0
     base = workspaces_root(config, root)
     names = sorted(p.name for p in base.iterdir() if (p / "workspace.json").is_file()) if base.is_dir() else []
     _out(names, args.json, "\n".join(names) or "(no workspaces)")

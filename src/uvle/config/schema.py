@@ -144,6 +144,10 @@ SPEC: dict[str, dict[str, Field]] = {
         "max_frames_per_task": Field(int, 16, "Images attached to one AI task.", minimum=1, maximum=64),
         "task_image": Field(str, "original", "Image sent to Claude: original-resolution evidence or preview.",
                             choices=("original", "preview")),
+        "task_frames": Field(str, "copy", "How frames are placed in a task package: an independent copy, or a "
+                             "hard link to the immutable evidence file (verified against its recorded SHA-256; "
+                             "falls back to a copy across volumes or where links are unsupported).",
+                             choices=("copy", "hardlink")),
     },
     "learning": {
         "visual_group_max_frames": Field(int, 18, "Frames per visual-understanding call (chronological groups; "

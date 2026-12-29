@@ -64,6 +64,10 @@ class CallResult:
     # stream mode only: files the model actually opened with Read (task-relative POSIX paths), from tool-use events
     files_read: list[str] | None = None
     tool_uses: dict[str, int] = field(default_factory=dict)
+    # stream mode only: tool requests grouped by assistant message, in stream order (V0.3.1 instrumentation).
+    # Several tool_use blocks in one assistant message are *requests issued together*; whether the CLI then executed
+    # them concurrently is not observable from its output and is never inferred.
+    tool_groups: list[dict] | None = None
 
 
 Runner = Callable[..., ProcResult]
@@ -158,7 +162,7 @@ class ClaudeCodeRunner:
                  result.outcome, result.session_id,
                  json.dumps({"usage": result.usage, "permission_denials": result.permission_denials,
                              "message": result.message[:500], "files_read": result.files_read,
-                             "tool_uses": result.tool_uses}, default=str), call_id))
+                             "tool_uses": result.tool_uses, "tool_groups": result.tool_groups}, default=str), call_id))
         return result
 
     @classmethod
@@ -185,21 +189,27 @@ class ClaudeCodeRunner:
                               schema)
         files: list[str] = []
         tools: dict[str, int] = {}
+        groups: dict[str, list[str]] = {}         # assistant message id -> tool names, insertion = stream order
         base = Path(cwd).resolve()
-        for event in events:
+        for n, event in enumerate(events):
             message = event.get("message") if isinstance(event, dict) else None
             content = message.get("content") if isinstance(message, dict) else None
             if event.get("type") != "assistant" or not isinstance(content, list):
                 continue
+            # The CLI may emit one event per content block of the same message; group by message id.
+            mid = str(message.get("id") or f"event-{n}")
+            groups.setdefault(mid, [])
             for block in content:
                 if not isinstance(block, dict) or block.get("type") != "tool_use":
                     continue
                 name = str(block.get("name"))
                 tools[name] = tools.get(name, 0) + 1
+                groups[mid].append(name)
                 target = (block.get("input") or {}).get("file_path") if isinstance(block.get("input"), dict) else None
                 if name == "Read" and isinstance(target, str):
                     files.append(_task_relative(base, target))
         result.files_read, result.tool_uses, result.raw_stdout = files, tools, text
+        result.tool_groups = [{"message": i, "tools": names} for i, (_, names) in enumerate(groups.items())]
         return result
 
     @staticmethod

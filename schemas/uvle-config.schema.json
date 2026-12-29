@@ -469,6 +469,15 @@
             "original",
             "preview"
           ]
+        },
+        "task_frames": {
+          "type": "string",
+          "description": "How frames are placed in a task package: an independent copy, or a hard link to the immutable evidence file (verified against its recorded SHA-256; falls back to a copy across volumes or where links are unsupported).",
+          "default": "copy",
+          "enum": [
+            "copy",
+            "hardlink"
+          ]
         }
       }
     },

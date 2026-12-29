@@ -30,13 +30,15 @@ subscription. **`ANTHROPIC_API_KEY` must not be set.** UVLE never uses API billi
 Run with `$env:PYTHONPATH="src"; python -m uvle …` (or `uvle …` after `pip install -e .`). `-w` names a workspace
 under `workspace.root` (default `workspaces/`). `-e` takes an episode ID (`SRC-…`) or an episode number (`91`). It
 can be omitted when the workspace has one episode. Every command below is covered by tests (`tests/test_cli_v02.py`,
-`tests/test_cli_v03.py`) or was run on Episode 91.
+`tests/test_cli_v03.py`) or was run on Episode 91. Every command that makes a model call needs `--yes`; an attached
+terminal is not a confirmation (ADR-029).
 
 | Command | Purpose |
 |---|---|
 | `uvle doctor [--json]` | Read-only environment, billing-guard and vendor-pin checks. Exit 1 on any FAIL |
 | `uvle config init / validate / show / schema` | Manage `uvle.toml` ([schema](schemas/uvle-config.schema.json)) |
 | `uvle workspace create <name>` · `uvle workspace list` | Create or list workspaces (name: `[a-z0-9-]`, 3–64 chars) |
+| `uvle workspace clone <source> <name>` | Isolated copy for experiments: evidence, task packages and a consistent database snapshot; private reports and backups are not copied. The copy is marked `isolated_copy_of` |
 | `uvle import -w <ws> <paths…> [-r]` | Register videos and matching `.srt`/`.vtt` (same stem, or `stem.<lang>`). Reports imported / duplicate / updated / failed, plus orphan subtitles. Originals are never modified |
 | `uvle episodes list -w <ws> [--json]` | Episodes with stage progress, frame and cue counts |
 | `uvle preprocess -w <ws> [-e <ep>]` | Deterministic pipeline for one episode: probe → subtitles → analysis → selection → extract → align. No AI |
@@ -71,6 +73,8 @@ can be omitted when the workspace has one episode. Every command below is covere
 |---|---|
 | `uvle learn plan -w <ws> [-e] [--domain D] [--json]` · `uvle learn status …` | Stages (visual groups, synthesis per segment, comprehension), state incl. `stale`/`blocked`, coverage, calls still needed. Read-only: inspection commands never write to the workspace database (ADR-025). No AI |
 | `uvle learn coverage -w <ws> [-e] [--all] [--json]` | Per-frame importance (CRITICAL/SUPPORTING/CONTEXTUAL/REDUNDANT) and coverage status. No AI |
+| `uvle learn experiment -w <copy> [-e] --stage visual:gNN [visual:gNN+1 …] --variant current\|grouped-reads --yes` | One supervised visual call on a recorded group (or several adjacent base groups combined into one ephemeral task) with a packaging variant, only in an isolated copy and only when every group has a recorded completion to compare with. One attempt (no retry, no follow-up); writes `ai/experiments/` and the call ledger only, never stages, groups, plans, knowledge or coverage. **Model call** |
+| `uvle learn metrics -w <ws> [-e] [--run N] [--calls] [--json]` | Workload metrics from stored calls and task artifacts, per scope (run, kind, prompt version): turns, tool requests per assistant message, token categories (never summed), wall time, frames, payload bytes, validator results, logical vs physical storage. Concurrent execution is not observable and is never inferred. Read-only. No AI |
 | `uvle learn run -w <ws> [-e] [--domain D] [--max-calls N] [--only visual\|synthesis\|comprehension] --yes` | **Supervised** learning run for one episode. Budget = min(`--max-calls` (default 12), `ai.max_calls_per_run`). Transcript-dependent stages need a HUMAN_VERIFIED revision. The first run records the episode's domain; later commands use it when `--domain` is omitted, and a different `--domain` needs `--change-domain` (ADR-025) |
 | `uvle learn resume -w <ws> [-e] … --yes` | Continue from the last valid checkpoint (completed stages with matching fingerprints are reused) |
 | `uvle knowledge list -w <ws> [-e] [--kind K] [--status S] [--json]` | Knowledge records (`supported`, `flagged`, `rejected`, `needs_revalidation`, `superseded`) |

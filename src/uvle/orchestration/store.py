@@ -458,6 +458,7 @@ class ProjectStore:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._depth = 0
         self._views = 0
+        self.generation = 0        # bumped when a view or transaction ends with a rollback (see snapshot_token)
 
     # -- lifecycle -------------------------------------------------------
     @classmethod
@@ -584,6 +585,14 @@ class ProjectStore:
             else:
                 self.conn.execute("ROLLBACK TO uvle_view")
                 self.conn.execute("RELEASE uvle_view")
+            self.generation += 1
+
+    def snapshot_token(self) -> tuple[int, int, int]:
+        """Identifies the database state seen by this connection: ``PRAGMA data_version`` changes when another
+        connection commits, ``total_changes`` when this one writes, ``generation`` when a rollback reverts this
+        connection's writes (``total_changes`` never goes back). Equal tokens mean nothing was written in
+        between, so derived values may be reused (V0.3.1 snapshot-scoped memoization)."""
+        return (self.conn.execute("PRAGMA data_version").fetchone()[0], self.conn.total_changes, self.generation)
 
     @property
     def in_view(self) -> bool:
@@ -601,6 +610,7 @@ class ProjectStore:
             self._depth -= 1
             if self._depth == 0:
                 self.conn.execute("ROLLBACK")
+                self.generation += 1
             raise
         else:
             self._depth -= 1

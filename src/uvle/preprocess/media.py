@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -120,7 +121,32 @@ def analysis_stream(tools: Tools, path: Path, fps: float, columns: int, rows: in
 
 def extract_frame(tools: Tools, path: Path, seconds: float, original: Path, preview: Path | None,
                   preview_max: int, *, crop: tuple[int, int, int, int] | None = None, upscale: int = 1) -> ProcStats:
-    """Write the frame at ``seconds`` at original resolution (or an ROI crop), plus an optional preview."""
+    """Write the frame at ``seconds`` at original resolution (or an ROI crop), plus an optional preview.
+
+    Each image is written to a new temporary file in its directory and then moved over the target, so an
+    existing evidence file is replaced by a new file, never rewritten in place: a hard link to the previous file
+    (a task package, V0.3.1) keeps the bytes it was made from. A failed extraction leaves the targets untouched."""
+    tmp_original = _temp_beside(original)
+    tmp_preview = _temp_beside(preview) if preview is not None else None
+    try:
+        stats = _extract(tools, path, seconds, tmp_original, tmp_preview, preview_max, crop=crop, upscale=upscale)
+        if tmp_preview is not None:
+            os.replace(tmp_preview, preview)
+        os.replace(tmp_original, original)
+        return stats
+    finally:
+        for tmp in (tmp_original, tmp_preview):
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+
+
+def _temp_beside(target: Path) -> Path:
+    # Same directory (same volume, so os.replace is atomic) and same suffix (FFmpeg picks the format from it).
+    return target.with_name(f".{target.stem}.tmp-{os.getpid()}{target.suffix}")
+
+
+def _extract(tools: Tools, path: Path, seconds: float, original: Path, preview: Path | None,
+             preview_max: int, *, crop: tuple[int, int, int, int] | None = None, upscale: int = 1) -> ProcStats:
     chain = []
     if crop:
         x, y, w, h = crop

@@ -14,7 +14,8 @@ changing behaviour. CLI reference: README.md.
   only. FFmpeg tests skip if FFmpeg is missing.
 * Live check (no model call): `UVLE_LIVE_CLAUDE=1 python -m unittest tests.test_live_claude`. Model calls happen only
   through `uvle pilot --yes`, `uvle learn run|resume --yes`, `uvle comprehension test --yes`,
-  `uvle selftest ai4 --yes` and `uvle selftest learn --yes`, and only with the user's approval for that run and its
+  `uvle selftest ai4 --yes`, `uvle selftest learn --yes` and `uvle learn experiment --yes` (isolated workspace copies
+  only), and only with the user's approval for that run and its
   call budget. Estimate first with `uvle learn plan` (no AI).
 * Doctor: `PYTHONPATH=src python -m uvle doctor`
 * Regenerate the config JSON Schema after editing `src/uvle/config/schema.py`:

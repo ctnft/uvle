@@ -73,6 +73,7 @@ unattended_batch = false         # requires AI-4 pass AND separate approval
 model = ""                       # empty = account default
 max_frames_per_task = 16
 task_image = "original"          # original | preview
+task_frames = "copy"             # copy | hardlink
 
 [learning]
 visual_group_max_frames = 18
