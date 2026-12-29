@@ -171,7 +171,8 @@ class SupervisionTests(unittest.TestCase):
         with self.assertRaises(AIPolicyError):
             require_supervision(False, False, 1, False)        # non-interactive without --yes
         require_supervision(True, False, 1, False)
-        require_supervision(False, True, 1, False)
+        with self.assertRaises(AIPolicyError):
+            require_supervision(False, True, 1, False)         # a terminal is not a confirmation (ADR-029)
 
 
 PACKAGE = {

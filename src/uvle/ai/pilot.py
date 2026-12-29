@@ -369,11 +369,18 @@ def run_task(ws: Workspace, runner: ClaudeCodeRunner, run_id: int, episode_id: s
 
 
 def require_supervision(confirmed: bool, interactive: bool, episodes: int, unattended_allowed: bool) -> None:
+    """Every model call needs the explicit ``--yes`` of the person supervising it (ADR-029).
+
+    ``interactive`` no longer substitutes for it: on Windows a standard input redirected from ``NUL`` reports
+    ``isatty() == True``, so "a terminal is attached" cannot tell a supervising person from a redirected script
+    (that let a command without ``--yes`` make a model call during V0.3.1). The argument is kept for callers."""
+    del interactive
     if episodes > 1 and not unattended_allowed:
         raise AIPolicyError("AI tasks over multiple episodes need ai.unattended_batch = true, which stays off "
                             "until separately approved; run one episode at a time")
-    if not (confirmed or interactive):
-        raise AIPolicyError("supervised AI run: pass --yes to confirm you are supervising this run")
+    if not confirmed:
+        raise AIPolicyError("supervised AI run: pass --yes to confirm you are supervising this run (a terminal "
+                            "alone is not a confirmation)")
 
 
 def task_summary(outcome: TaskOutcome) -> dict[str, Any]:
