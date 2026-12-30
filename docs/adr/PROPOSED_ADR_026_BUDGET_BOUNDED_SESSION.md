@@ -1,15 +1,13 @@
 # Proposed ADR-026: Budget-Bounded Supervised Learning Session
 
-**Status: DESIGN FINAL, NOT APPROVED FOR IMPLEMENTATION.** The user approved the direction (2026-12-29, V0.3.1
-directive §12) and asked for the design to be finalized only. §3.5–§3.7 complete it:
-- persistence across interruptions;
-- resume approval;
-- the queue of non-blocking findings.
+**Status: APPROVED FOR V0.3.2 IMPLEMENTATION, with the amendments in §8 (owner decision, V0.3.1 acceptance
+directive §1.5 and §8). Implemented in V0.3.2; V0.3.2 itself is NOT yet accepted, committed or pushed.**
 
-Nothing is implemented. No invariant, configuration field, CLAUDE.md rule or code path has been changed. CLAUDE.md
-rule 12 and `require_supervision` stay exactly as they are until the user approves this final ADR for
-implementation, including the rule amendments in §6. Implementation belongs to V0.3.2 and has not started. Until
-then the current model (§2) applies in full: one episode per supervised run, `ai.unattended_batch = false`.
+History: the user approved the direction on 2026-12-29 (V0.3.1 directive §12) and asked for the design to be
+finalized only (§3.5–§3.7). The V0.3.1 acceptance directive then approved it for V0.3.2 implementation subject to
+the safeguards recorded in §8. §2 describes the model that applied before V0.3.2 and still applies to every
+single-episode command (`learn run|resume`, `pilot`, `comprehension test`, selftests): one episode per supervised run,
+`ai.unattended_batch = false`.
 
 ## 1. Context
 
@@ -262,3 +260,57 @@ Whether an item blocks is decided by a **fixed class policy** in code. A manifes
    a plain resume.
 5. Confirm the class policy (§3.7) and a default for `max_open_review_items`. Proposed: 20 per episode, 100 per
    session.
+
+## 8. Amendments adopted for implementation (V0.3.2)
+
+The owner's approval came with these safeguards. Each one is implemented as stated; where the design above differs,
+this section wins.
+
+1. **A session is not unattended execution.** `ai.unattended_batch` stays `false` and is not read by the session
+   path. `require_supervision` is unchanged for single-episode commands. A session runs only while the user's own
+   `uvle session run|resume <id> --yes` process runs; live AI stays sequential (one episode, one invocation at a
+   time, `batch.sequential` locked).
+2. **Configuration is never authorisation.** `session create` only drafts a manifest (state PLANNED). Authorisation
+   is the user's `session approve <id> --yes`, recorded in `session_approvals` with the manifest revision and its
+   SHA-256. The configured `session.*_ceiling` values only bound what a manifest may ask for.
+3. **Binding.** The manifest (canonical JSON, SHA-256, revisioned in `session_manifests`) binds: workspace,
+   collection id, entry ids and positions, episode ids, source SHA-256 and source revision, transcript revision and
+   its SHA-256, the active learning plan id where one exists (ADR-024), the learning fingerprint and its per-scope
+   fingerprints, every locked configuration value, prompt and policy versions (session, review, depth, scopes,
+   visual, synthesis, answers), approved operation types (`visual`, `synthesis`, `comprehension`, `followup`),
+   budgets (calls, retries, reinspection calls, AI wall time, disk growth, token policy `report_only` or
+   `estimated_limit` with per-category limits), review caps, expiry and a nonce.
+4. **`--yes` bypasses nothing.** Every run and every resume needs a renewed `--yes`, recorded as
+   `execution_confirmation` or `resume_confirmation`. Before any process starts, the scheduler refuses: a state
+   other than APPROVED (run) or a resumable state (resume); expiry (→ EXPIRED); any scope difference (→ VOID:
+   changed source, transcript revision, plan, learning configuration, locked field or policy version); an unresolved
+   invocation with unknown outcome; an exhausted call budget. Per episode it further refuses work that review items
+   block (below). An unverified transcript restricts that episode to visual work; sessions never verify transcripts
+   and never record adjudications or review decisions.
+5. **Budgets are persistent and never reset.** Every invocation is reserved atomically (`BEGIN IMMEDIATE`) in
+   `session_invocations` before the CLI starts, then marked attempted (own committed transaction), then completed or
+   failed. Counts are always derived from that table: approved, reserved, attempted, completed, failed, unknown and
+   released invocations; retries and reinspection calls; AI wall time; disk bytes of task packages; reported tokens
+   per category. A resume continues from the stored numbers. More budget requires `session extend --yes`, which adds
+   a new manifest revision; BUDGET_EXHAUSTED → APPROVED only through it.
+6. **Ambiguous interruptions are never repeated automatically.** A crash, kill or Ctrl+C during a call leaves the
+   invocation `unknown` (counted as consumed). The session cannot run again until the user decides it with
+   `session recover <id> <seq> --decision retry_task|skip_task --yes`; re-running is then a retry and needs retry
+   budget. A RUNNING session found on open is recovered only if its OS lock (`locks/<id>.lock`, released by the OS
+   when the process ends) is free, so a second command never marks a live session interrupted.
+7. **Limits UVLE cannot see are not claimed.** The remaining subscription quota is not visible; `session status`
+   says so. Token limits are estimates (largest recorded usage of the same call kind × `session.token_estimate_margin`)
+   checked before the call; wall time and disk are known after a call, so one call can overrun them by at most one
+   call's worth. A provider usage limit stops the session (USAGE_LIMIT); resuming after the reset is a new `--yes`.
+8. **Review policy is fixed, not negotiable per session.** Blocking classes are never downgraded automatically;
+   a `session`-scope blocking item (security violation, unknown invocation outcome) stops the session; any other
+   blocking item skips that episode and the session continues with independent episodes, which never consume the
+   blocked episode's knowledge. Open-item caps per episode and per session stop the session for review.
+9. **Security stops.** A permission denial or a Read outside the task directory in a session call raises a
+   blocking `security_violation` item derived from the stored call record; the session stops before its next call.
+10. **States.** DRAFT, PLANNED, APPROVED, RUNNING, PAUSED, REVIEW_REQUIRED, BUDGET_EXHAUSTED, USAGE_LIMIT, INTERRUPTED,
+    COMPLETED, CANCELLED, FAILED, plus EXPIRED and VOID (authorisation no longer valid). Every transition is atomic
+    with an event in `session_events`.
+
+**Rule amendments made:** CLAUDE.md rule 12 and the Commands section (see CLAUDE.md); ACCEPTANCE_CRITERIA AI-4
+clarified (sessions are not unattended mode and do not set `ai.unattended_batch`).

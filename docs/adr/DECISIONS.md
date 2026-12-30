@@ -501,3 +501,181 @@ scope, but it was not intended at that moment.
 - Scripts and people must always pass `--yes` for `pilot`, `learn run|resume|experiment`, `comprehension test`
   and `selftest ai4|learn`.
 - Inspection commands are unaffected.
+
+## ADR-026: Budget-bounded supervised learning sessions (2026-12-29, accepted 2026-12-30)
+
+**Status.** Accepted by the owner (2026-12-30) with its previously approved safeguards. Approved for implementation by the owner with safeguards. The full design is in
+`docs/adr/PROPOSED_ADR_026_BUDGET_BOUNDED_SESSION.md`; §8 there records the amendments adopted. V0.3.2 is
+implemented but not yet accepted.
+
+**Decision (summary).**
+- A session is a user-approved, expiring manifest over an explicit list of collection entries. It binds sources,
+  transcript revisions, plans, the learning configuration, locked fields, policy versions, operation types and
+  budgets.
+- It runs only inside the user's own `session run|resume --yes` process, sequentially.
+- Budgets are reserved atomically before each invocation and never reset.
+- Ambiguous outcomes are never repeated without the user's recovery decision.
+- Scope changes void the authorisation, and expiry ends it.
+
+**Consequences.**
+- CLAUDE.md rule 12 is amended. AI over several episodes is allowed only inside such a session.
+- `ai.unattended_batch` stays `false`, and `require_supervision` is unchanged for single-episode commands.
+- Schema 7 adds the session, collection, review, chunk and ledger tables, with a pre-migration backup.
+
+**Integrity fix (2026-12-30, final V0.3.2 verification).**
+- The session lock alone did not stop *another* session, or a `learn run`, from calling the model in the same
+  workspace at the same time.
+- A workspace-wide model-invocation lock (`<ws>/locks/ai-invocation.lock`, stdlib advisory lock, no privileged
+  operation) now enforces this:
+  - It is held per call by `ClaudeCodeRunner`. A busy lock raises `AIBusy` before anything is recorded or started.
+  - It is held for the whole run by `session run|resume` and `learn run|resume`, so two processes can neither run
+    nor interleave the same learning task.
+  - It is re-entrant within one process and released by the operating system when the process ends. A stale lock
+    file never blocks anything.
+- Limit: an advisory lock coordinates UVLE processes only. It does not stop a person from starting the Claude CLI
+  by hand.
+
+## ADR-030: Collections and incremental planning by dependency scope (2026-12-29, V0.3.2, accepted with amendments 2026-12-30)
+
+**Context.** Adding one episode to 100 learned ones must not re-plan, re-validate or re-call AI for the 100. One broad
+configuration fingerprint would invalidate everything on any change.
+
+**Decision.**
+- **Collections.** A collection is an ordered list of entries with stable ids (`CEP-…`).
+  - Positions are explicit (given order, episode number or import order, chosen by the user). They are never
+    inferred silently from file names.
+  - A duplicate source is refused.
+  - Duplicate *content* (≥ 90 % shared retained-frame bytes) raises a non-blocking review item.
+  - Replacing a source adds a source revision; the old episode and its artifacts stay.
+  - Removing marks an entry removed, and nothing is deleted.
+  - Nothing is downloaded.
+- **Dependency scopes.** Configuration fields are classified into scopes: extraction, visual, synthesis,
+  validation, comprehension, reports, long_video, collection_planning, and operational.
+  - A test enforces that every field is classified.
+  - The learning fingerprint covers only the learning scopes plus their prompt, schema and rule versions.
+  - Operational changes (timeouts, call caps, model, paths) invalidate nothing, as in V0.3.
+- **Planner.** The collection planner caches each episode's summary under a state token:
+  - one aggregate query per table over the episode's rows;
+  - the manifest and analysis file signatures;
+  - the learning fingerprint.
+
+  Only episodes whose token changed are recomputed (`--verify` recomputes all). The cache is derived data under
+  `<ws>/cache/`.
+- **Acceptance.** `collection accept --yes` records the user's acceptance of a technically learned episode with no
+  blocking items. It is append-only and bound to the learning fingerprint, so it goes stale when learning state
+  changes. It is not validation.
+
+**Consequences.**
+- Simulated: adding episode 101 to 100 recomputes one summary.
+- A session over already learned episodes makes no calls for them.
+
+**Amendments (owner, 2026-12-30).**
+- **Model provenance.**
+  - Each new invocation records the model requested (`ai.model`, or `cli_default`) and every model the CLI reported
+    using (the `modelUsage` keys). There can be several, for example a helper model; none is singled out by guessing.
+  - Older calls fall back to their stored `modelUsage`. When neither is available the identity is `unknown`.
+  - Derived artifacts reach it through their stage's accepted call (`knowledge inspect` shows `model_provenance`).
+  - Collection planning reports each episode's model sets and flags a mixed-model collection.
+  - Changing the model still invalidates nothing by itself (unchanged behaviour), but outputs of different models
+    are never treated as equivalent.
+  - A future model-based re-evaluation is an explicit new run that adds results and never deletes historical ones.
+- **Duplicate content is a limited heuristic.**
+  - ≥ 90 % identical retained-frame SHA-256 is a *possible* duplicate-content finding, not proof of semantic
+    duplication.
+  - It cannot detect re-encoded, resized, cropped or watermarked copies.
+  - It stays non-blocking and never skips or shortens learning. A test runs two byte-identical episodes and both
+    are learned in full.
+- **Acceptance staleness.**
+  - Acceptance is bound to the learning fingerprint: stage states, active plan, transcript, knowledge state and
+    learning scopes.
+  - It becomes stale when any of these change, even when the collection's own configuration is unchanged. Tests
+    cover a knowledge status change and a stage turning stale.
+  - The cheap planner token trusts `updated_at` columns written by UVLE. A change written behind UVLE's back is
+    caught by `collection plan --verify`.
+
+## ADR-031: Long-video chunks and the coverage ledger (2026-12-29, V0.3.2, accepted 2026-12-30 as coverage and checkpoint infrastructure)
+
+**Decision.**
+- **Chunk plan.** Each source has a deterministic chunk plan: `longvideo.chunk_seconds`, at most
+  `overlap_seconds` of context on each side, and boundaries moved to the widest transcript gap within
+  `boundary_search_seconds`.
+  - A boundary that must fall inside a cue stays nominal and records the crossing cue as context for both chunks.
+  - Identity is `CHK-<episode>-<start>-<end>-<plan fingerprint>`. Changed parameters create new chunks, and old
+    plans are kept.
+  - Every timestamp has exactly one owning chunk. Overlap evidence is attributed to its owner, and other reports
+    are `overlap_duplicate`, never independent evidence.
+  - Chunk summaries read the analysis grid in windows of at most `max_window_frames`, with running statistics, and
+    are checkpointed per chunk.
+- **Coverage ledger.** The ledger is append-only and keeps one current disposition per subject and family.
+  - **Technical extraction coverage:** analysed, reduced-resolution and unanalysed intervals; retained,
+    suppressed and budget-excluded candidates; boundary-crossing cues.
+  - **Semantic learning coverage:** inspected, not inspected, required and completed reinspection, unresolved gap,
+    and boundary gap.
+  - A rebuild appends only changed subjects, so a targeted reinspection touches only its frames.
+  - The ledger states that technical coverage is not understanding and that heuristics cannot guarantee detection.
+- **Reduced evidence quality is never silent.** When `visual.max_analysis_frames` lowers the effective analysis
+  rate, the ledger records reduced-resolution intervals, and a blocking `resource_limited_extraction` item needs
+  the user's decision: accept the reduced resolution, or require reprocessing.
+
+**Limits.**
+- V0.3.2 does not change how the learning engine packages visual groups for long sources. Chunks are an
+  accounting and checkpoint layer for extraction coverage.
+- Long-video learning quality is not measured on real media.
+
+**Acceptance boundary (owner, 2026-12-30).** Accepted as long-video coverage and checkpoint infrastructure only:
+chunk identities, overlap ownership, checkpointing and the append-only coverage ledger.
+
+V0.3.2 does **not** establish:
+- end-to-end bounded-memory video decoding;
+- fixed-resolution analysis of arbitrarily long sources;
+- window-local evidence selection;
+- window-local AI learning execution;
+- adaptive visual group packaging;
+- real long-video semantic learning quality.
+
+The reported 360 KB figure is the peak Python allocation (`tracemalloc`) of the measured synthetic chunk-summary
+operation only. It is not process memory, FFmpeg memory or end-to-end memory. These execution requirements move to
+V0.3.3.
+
+## ADR-032: Collection review queue and depth levels (2026-12-29, V0.3.2, accepted 2026-12-30)
+
+**Decision.**
+- **Review items** are derived deterministically from stored state and kept with append-only events.
+  - **Blocking classes:** security violation, unauthorized scope change, unknown invocation outcome, evidence
+    integrity failure, unverified transcript, critical coverage gap, invalid task output, resource-limited
+    extraction, stale adjudication.
+  - **Non-blocking classes:** suspected transcript issue, flagged knowledge, possible duplicate content,
+    non-critical coverage gap.
+  - The class policy fixes whether an item blocks, its scope, its priority, the decisions it allows, and whether a
+    decision unblocks it. Neither a manifest, a count nor time changes this.
+  - The system clears an item only when the real action removed the condition. Only the user decides
+    (`review decide --yes`), or an existing human record does (a human adjudication of that exact subject).
+  - The system never marks a transcript HUMAN_VERIFIED and never creates adjudications.
+- **Continuation policy.**
+  - A `session`-scope blocking item stops the session.
+  - An unverified transcript restricts the episode to visual work.
+  - Other blocking items skip the episode, and independent episodes continue.
+  - Knowledge is eligible for later cross-episode use (V0.4) only if the episode is learned, has no blocking items,
+    and the record is supported and has no open item. Nothing consumes eligibility in V0.3.2.
+- **Depth levels.**
+  - **0 (evidence only):** available; no AI.
+  - **1 (technical learning, the V0.3 pipeline):** available.
+  - **2 (cross-episode synthesis)** and **3 (practical validation):** recorded when requested and reported as
+    unavailable. Sessions refuse them.
+  - Raising the depth reuses lower-level artifacts, and lowering it deletes nothing (events in `depth_events`).
+  - Practical validation stays `not_validated`.
+
+**Integrity fix (2026-12-30, final V0.3.2 verification).** Decisions are bound to the subject they were made on.
+- **Problem.** An item's id is derived from class and subject, so a later change under the same id could reuse an
+  old decision. Examples: a new failed attempt of the same stage, a different effective analysis rate, or a changed
+  flagged record. A decision that unblocks (`acknowledge_failure`, `accept_reduced_resolution`) would then have
+  unblocked the new condition.
+- **Fix.**
+  - Each item's detail now carries the identity of what was decided: the stage attempt (task, fingerprint, time),
+    and the record digest for flagged knowledge.
+  - When a decided item's detail changes, `sync` reopens it (`reopened_subject_changed`). The old decision stays in
+    the history.
+  - An adjudication whose subject digest no longer matches is not linked as a decision. It raises
+    `stale_adjudication` instead.
+- **Eligibility.** Eligibility never consults collection acceptance. Flagged, rejected or decided knowledge stays
+  ineligible even when the episode is technically complete and accepted (tested).

@@ -3,7 +3,7 @@
 ## What this is
 
 UVLE: private, local-first, CLI-first Python system turning educational videos into evidence-grounded
-knowledge and Agent Skills. Current version: **V0.3** (evidence extraction, human-verified transcript revisions, supervised multi-pass
+knowledge and Agent Skills. Current version: **V0.3.2** (evidence extraction, human-verified transcript revisions, supervised multi-pass
 learning). Read docs/SYSTEM_ARCHITECTURE.md (§12), docs/EVIDENCE_MANIFEST.md and docs/ACCEPTANCE_CRITERIA.md before
 changing behaviour. CLI reference: README.md.
 
@@ -14,9 +14,10 @@ changing behaviour. CLI reference: README.md.
   only. FFmpeg tests skip if FFmpeg is missing.
 * Live check (no model call): `UVLE_LIVE_CLAUDE=1 python -m unittest tests.test_live_claude`. Model calls happen only
   through `uvle pilot --yes`, `uvle learn run|resume --yes`, `uvle comprehension test --yes`,
-  `uvle selftest ai4 --yes`, `uvle selftest learn --yes` and `uvle learn experiment --yes` (isolated workspace copies
-  only), and only with the user's approval for that run and its
-  call budget. Estimate first with `uvle learn plan` (no AI).
+  `uvle selftest ai4 --yes`, `uvle selftest learn --yes`, `uvle learn experiment --yes` (isolated workspace copies
+  only) and `uvle session run|resume <id> --yes` (an approved session), and only with the user's approval for that
+  run and its call budget, or for that session and its budgets. Estimate first with `uvle learn plan`,
+  `uvle collection plan` or `uvle session run <id> --dry-run` (no AI).
 * Doctor: `PYTHONPATH=src python -m uvle doctor`
 * Regenerate the config JSON Schema after editing `src/uvle/config/schema.py`:
   `PYTHONPATH=src python -m uvle config schema > schemas/uvle-config.schema.json`
@@ -40,7 +41,9 @@ changing behaviour. CLI reference: README.md.
 10. Locked config fields are invariants. Do not unlock them to make something work.
 11. Record architectural decisions in docs/adr/DECISIONS.md. Report failing tests and uncertainties plainly.
 12. **`ai.unattended_batch` stays `false`.** Passing AI-4 does not enable it; that needs separate user approval.
-    Never run AI over several episodes at once, and never weaken `require_supervision`.
+    Never weaken `require_supervision`. AI over several episodes runs only inside a user-approved, unexpired
+    learning session whose manifest lists them (ADR-026), sequentially, inside the user's own
+    `uvle session run|resume <id> --yes`; never create, approve, extend or recover a session on the user's behalf.
 13. Changing a stage's behaviour means bumping `STAGE_VERSIONS` in `orchestration/pipeline.py`. Changing the DB schema
     means adding a migration (`orchestration/store.py`, `SCHEMA_VERSION`), never editing an applied one.
 14. Paths that come from data (manifest, DB, requests) are resolved only via `Workspace.resolve` / `safe_relative`.

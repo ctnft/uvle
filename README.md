@@ -86,6 +86,20 @@ terminal is not a confirmation (ADR-029).
 | `uvle adjudicate record -w <ws> [-e] --file F --yes` · `uvle adjudicate list …` · `uvle adjudicate digest … --kind K --subject S` | Record **your** decisions on comprehension answers, knowledge records and coverage resolutions as a separate, append-only human score set bound to the exact stored subject (ADR-027). `list` and `digest` are read-only. No AI |
 | `uvle report episode -w <ws> [-e]` | Write the private learning report to `workspaces/<ws>/reports/EPISODE_<n>_LEARNING_REPORT.md` |
 
+V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; V0.3.2 is not yet accepted):
+
+| Command | Purpose |
+|---|---|
+| `uvle collection create -w <ws> NAME [--depth 0-3]` · `add … COL SRC-… [--order given\|episode-number\|import] [--position N]` · `replace … COL ENTRY SRC-… --reason R` · `remove … COL ENTRY --reason R` | Ordered collection with stable entry ids. Ordering is explicit, duplicate sources are refused, a replacement keeps the earlier source as history and nothing is deleted. No AI |
+| `uvle collection status\|plan\|coverage -w <ws> COL` | Entries and events, incremental progress and remaining-call estimate, coverage ledger summary. Read-only (`plan` writes only its cache) |
+| `uvle collection refresh -w <ws> COL` · `depth … COL LEVEL [--entry E]` · `accept … COL ENTRY --yes` | Sync the review queue, chunk plans and ledger; set the requested depth (levels 2–3 are reported unavailable); record **your** acceptance of a technically learned episode. No AI |
+| `uvle session create -w <ws> COL --calls N [--retries N] [--reinspection-calls N] [--wall-minutes M] [--disk-mb M] [--token-policy report_only\|estimated_limit --token-limit output_tokens=N …] [--operations …] [--entries …] [--expires-hours H]` | Draft a session manifest (PLANNED). It authorises nothing |
+| `uvle session approve -w <ws> SES-… --yes` | Your authorisation of that exact manifest |
+| `uvle session run\|resume -w <ws> SES-… --yes` · `… --dry-run` | Run sequentially within the approved budgets; every run or resume needs a renewed `--yes`. `--dry-run` starts no process |
+| `uvle session status\|list -w <ws> [SES-…]` | Budgets by category (approved, reserved, attempted, completed, failed, unknown, released), events, approvals. Read-only. The remaining subscription quota is not visible to UVLE |
+| `uvle session cancel\|extend\|recover -w <ws> SES-… … --yes` | Cancel; add budget or time as a new manifest revision; decide an invocation whose outcome is unknown (`--decision retry_task\|skip_task`) |
+| `uvle review list\|show -w <ws> …` · `uvle review decide -w <ws> ITEM DECISION --note N --yes` | Review queue (blocking and non-blocking items, append-only history). Decisions are yours; blocking items are cleared only by the real action |
+
 Typical V0.3 flow after correcting a subtitle yourself:
 
 ```powershell
