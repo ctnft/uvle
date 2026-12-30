@@ -43,6 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("schema", help="Print the generated JSON Schema")
     _add_v02_commands(commands)
     _add_v03_commands(commands)
+    from .commands_v032 import add_parsers
+    add_parsers(commands, _ws_parser)
     return parser
 
 
@@ -270,7 +272,9 @@ def _dispatch_v02(args: argparse.Namespace, root: Path) -> int:
     from . import commands as c
     from .workspace import WorkspaceError
     from . import commands_v03 as c3
-    handlers = {"transcript": c3.cmd_transcript, "learn": c3.cmd_learn, "knowledge": c3.cmd_knowledge,
+    from . import commands_v032 as c32
+    handlers = {"collection": c32.cmd_collection, "session": c32.cmd_session, "review": c32.cmd_review,
+                "transcript": c3.cmd_transcript, "learn": c3.cmd_learn, "knowledge": c3.cmd_knowledge,
                 "comprehension": c3.cmd_comprehension, "report": c3.cmd_report, "adjudicate": c3.cmd_adjudicate, "workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
                 "preprocess": c.cmd_preprocess, "resume": c.cmd_resume, "status": c.cmd_status,
                 "inspect": c.cmd_inspect, "evidence": c.cmd_evidence, "cache": c.cmd_cache, "pilot": c.cmd_pilot,

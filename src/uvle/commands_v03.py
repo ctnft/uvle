@@ -263,7 +263,13 @@ def cmd_learn(args, config, root) -> int:
               f"{auth['authMethod']}/{auth['subscriptionType']}", flush=True)
         summary = {"status": "failed"}
         try:
-            summary = engine.run(runner, run_id, only=args.only)
+            from .util.filelock import LockHeld, ai_lock_path, held
+            try:
+                with held(ai_lock_path(ws.store.path)):     # sequential live AI per workspace, for the whole run
+                    summary = engine.run(runner, run_id, only=args.only)
+            except LockHeld:
+                summary = {"status": "refused", "messages": ["another UVLE process is making model calls in this "
+                                                             "workspace; nothing was started"]}
         finally:
             ws.store.finish_run(run_id, summary.get("status", "failed"), summary)
         print(json.dumps({k: v for k, v in summary.items()}, ensure_ascii=False, indent=1, default=str))
@@ -288,8 +294,12 @@ def cmd_knowledge(args, config, root) -> int:
                 print(f"error: no knowledge record {args.id}", file=sys.stderr)
                 return 2
             record = json.loads(row["record_json"])
+            from .ai import provenance
+            stage = store.one("SELECT task_id FROM learning_stages WHERE episode_id=? AND stage_key=?",
+                              (row["episode_id"], row["stage_key"]))
             data = {"id": row["id"], "validation_status": row["validation_status"],
                     "validation": json.loads(row["validation_json"]), "record": record,
+                    "model_provenance": provenance.for_task(store, stage["task_id"] if stage else None),
                     "evidence": [e["evidence_id"] for e in store.query(
                         "SELECT evidence_id FROM knowledge_evidence WHERE knowledge_id=?", (row["id"],))],
                     "history": [dict(h) for h in store.query("SELECT from_status, to_status, reason, created_at FROM "
