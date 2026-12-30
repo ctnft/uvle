@@ -87,3 +87,23 @@ def make_lesson(directory: Path, name: str = "lesson.mp4", *, srt: bool = True, 
 
 __all__ = ["Box", "Text", "VideoSpec", "make_video", "write_srt", "TempProject", "config", "needs_ffmpeg",
            "needs_font", "make_lesson", "lesson_cues", "lesson_spec", "RED", "GREEN", "FFMPEG", "HAVE_FFMPEG"]
+
+
+V7_TABLES = ("collections", "collection_entries", "collection_entry_sources", "collection_events",
+             "episode_acceptances", "learning_sessions", "session_manifests", "session_events", "session_approvals",
+             "session_invocations", "review_items", "review_events", "media_chunks", "coverage_ledger", "depth_events")
+
+
+def strip_schema7(conn) -> None:
+    """Remove what migration 7 added, so a test can rebuild a genuine older schema (sqlite3 connection)."""
+    for table in V7_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.execute("ALTER TABLE ai_calls DROP COLUMN learning_session_id")
+    conn.execute("ALTER TABLE ai_calls DROP COLUMN session_invocation_id")
+    conn.commit()
+
+
+def same_rows(after: list, before: list) -> bool:
+    """Rows equal, allowing columns appended by a later migration (compared on the original columns)."""
+    width = len(before[0]) if before else 0
+    return len(after) == len(before) and all(a[:width] == b for a, b in zip(after, before))

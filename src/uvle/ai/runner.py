@@ -25,6 +25,7 @@ from ..orchestration.store import ProjectStore, now
 from ..util.proc import ProcessError, ProcessTimeout, ProcResult, run
 from ..util.redact import redact
 from .jsonschema_lite import check_schema, validate
+from .provenance import call_fields
 
 BLOCKED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_BASE_URL")
@@ -47,6 +48,10 @@ class AIPolicyError(RuntimeError):
 
 class BudgetExceeded(AIPolicyError):
     pass
+
+
+class AIBusy(BudgetExceeded):
+    """Another process is making model calls in this workspace. Raised before anything is recorded or started."""
 
 
 @dataclass
@@ -82,9 +87,13 @@ class ClaudeCodeRunner:
     max_calls: int = 25
     env: dict[str, str] | None = None
     run_fn: Runner = run
+    lock_path: Path | None = None
 
     def __post_init__(self) -> None:
         self.env = dict(os.environ) if self.env is None else dict(self.env)
+        if self.lock_path is None and isinstance(getattr(self.store, "path", None), Path):
+            from ..util.filelock import ai_lock_path
+            self.lock_path = ai_lock_path(self.store.path)
 
     # -- policy --------------------------------------------------------------
     def preflight(self) -> dict:
@@ -139,6 +148,21 @@ class ClaudeCodeRunner:
         used = self.calls_in_run(run_id)
         if used >= self.max_calls:
             raise BudgetExceeded(f"AI call budget exhausted for this run ({used}/{self.max_calls})")
+        if self.lock_path is None:
+            return self._call(task_id=task_id, run_id=run_id, prompt=prompt, schema=schema, cwd=cwd, stream=stream)
+        from ..util.filelock import LockHeld, held
+        hold = held(self.lock_path)
+        try:
+            hold.__enter__()
+        except LockHeld as exc:
+            raise AIBusy("another UVLE process is making model calls in this workspace; live AI is sequential, so "
+                         "this call was not started") from exc
+        try:
+            return self._call(task_id=task_id, run_id=run_id, prompt=prompt, schema=schema, cwd=cwd, stream=stream)
+        finally:
+            hold.__exit__(None, None, None)
+
+    def _call(self, *, task_id: str, run_id: int, prompt: str, schema: dict, cwd: Path, stream: bool) -> CallResult:
         with self.store.transaction():
             cur = self.store.conn.execute("INSERT INTO ai_calls(task_id, run_id, started_at, outcome) VALUES (?,?,?,?)",
                                           (task_id, run_id, now(), "running"))
@@ -160,7 +184,8 @@ class ClaudeCodeRunner:
                 "usage_json=? WHERE id=?",
                 (now(), duration, result.exit_code, None if result.is_error is None else int(result.is_error),
                  result.outcome, result.session_id,
-                 json.dumps({"usage": result.usage, "permission_denials": result.permission_denials,
+                 json.dumps({"usage": result.usage, **call_fields(self.model, result.usage),
+                             "permission_denials": result.permission_denials,
                              "message": result.message[:500], "files_read": result.files_read,
                              "tool_uses": result.tool_uses, "tool_groups": result.tool_groups}, default=str), call_id))
         return result

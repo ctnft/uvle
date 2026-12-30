@@ -167,6 +167,41 @@ SPEC: dict[str, dict[str, Field]] = {
         "max_comprehension_cases": Field(int, 40, "Upper bound on synthetic comprehension cases per episode.",
                                          minimum=1, maximum=200),
     },
+    "session": {
+        "max_calls_ceiling": Field(int, 150, "Upper bound on the AI calls one approved learning session may "
+                                   "declare (ADR-026). A manifest above it cannot be approved.", minimum=1,
+                                   maximum=2000),
+        "max_episodes_ceiling": Field(int, 10, "Upper bound on the episodes one session may list.", minimum=1,
+                                      maximum=1000),
+        "max_duration_hours_ceiling": Field(float, 24.0, "Upper bound on a session's declared wall-clock limit "
+                                            "and on its expiry.", minimum=0.1, maximum=720.0),
+        "max_disk_growth_mb_ceiling": Field(int, 2048, "Upper bound on a session's declared disk growth (task "
+                                            "packages written by its calls).", minimum=1, maximum=1_000_000),
+        "max_open_review_items_per_episode": Field(int, 20, "Open review items per episode above which a session "
+                                                   "pauses for review.", minimum=1, maximum=10_000),
+        "max_open_review_items_per_session": Field(int, 100, "Open review items across a session's episodes "
+                                                   "above which it pauses for review.", minimum=1, maximum=100_000),
+        "token_estimate_margin": Field(float, 1.5, "Safety factor applied to per-task token estimates before a "
+                                       "call (estimates only: provider-side usage is not known in advance).",
+                                       minimum=1.0, maximum=10.0),
+    },
+    "longvideo": {
+        "chunk_seconds": Field(int, 300, "Nominal decode/analysis chunk length for long videos (stable chunk "
+                               "identities; bounded memory).", minimum=10, maximum=3600),
+        "overlap_seconds": Field(float, 5.0, "Boundary context kept on each side of a chunk; overlap evidence "
+                                 "is owned by exactly one chunk and never counted twice.", minimum=0.0,
+                                 maximum=120.0),
+        "boundary_search_seconds": Field(float, 20.0, "A chunk boundary may move up to this far to the widest "
+                                         "transcript gap so a cue is not split (0 = fixed boundaries).",
+                                         minimum=0.0, maximum=300.0),
+        "max_window_frames": Field(int, 2000, "Analysis-grid frames read into memory at once when a chunk is "
+                                   "summarised.", minimum=10, maximum=200_000),
+    },
+    "collection": {
+        "default_depth": Field(int, 1, "Learning depth for new collections: 0 deterministic only, 1 standard "
+                               "learning. Levels 2-3 are defined but not available in V0.3.2.", minimum=0,
+                               maximum=3),
+    },
     "batch": {
         "sequential": Field(bool, True, "Process one video at a time (6 GB VRAM, 20 GB RAM).", locked=True),
         "max_videos_per_run": Field(int, 5, "Videos processed per batch invocation.", minimum=1, maximum=500),

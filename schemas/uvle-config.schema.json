@@ -541,6 +541,108 @@
         }
       }
     },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_calls_ceiling": {
+          "type": "integer",
+          "description": "Upper bound on the AI calls one approved learning session may declare (ADR-026). A manifest above it cannot be approved.",
+          "default": 150,
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "max_episodes_ceiling": {
+          "type": "integer",
+          "description": "Upper bound on the episodes one session may list.",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "max_duration_hours_ceiling": {
+          "type": "number",
+          "description": "Upper bound on a session's declared wall-clock limit and on its expiry.",
+          "default": 24.0,
+          "minimum": 0.1,
+          "maximum": 720.0
+        },
+        "max_disk_growth_mb_ceiling": {
+          "type": "integer",
+          "description": "Upper bound on a session's declared disk growth (task packages written by its calls).",
+          "default": 2048,
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "max_open_review_items_per_episode": {
+          "type": "integer",
+          "description": "Open review items per episode above which a session pauses for review.",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "max_open_review_items_per_session": {
+          "type": "integer",
+          "description": "Open review items across a session's episodes above which it pauses for review.",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "token_estimate_margin": {
+          "type": "number",
+          "description": "Safety factor applied to per-task token estimates before a call (estimates only: provider-side usage is not known in advance).",
+          "default": 1.5,
+          "minimum": 1.0,
+          "maximum": 10.0
+        }
+      }
+    },
+    "longvideo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chunk_seconds": {
+          "type": "integer",
+          "description": "Nominal decode/analysis chunk length for long videos (stable chunk identities; bounded memory).",
+          "default": 300,
+          "minimum": 10,
+          "maximum": 3600
+        },
+        "overlap_seconds": {
+          "type": "number",
+          "description": "Boundary context kept on each side of a chunk; overlap evidence is owned by exactly one chunk and never counted twice.",
+          "default": 5.0,
+          "minimum": 0.0,
+          "maximum": 120.0
+        },
+        "boundary_search_seconds": {
+          "type": "number",
+          "description": "A chunk boundary may move up to this far to the widest transcript gap so a cue is not split (0 = fixed boundaries).",
+          "default": 20.0,
+          "minimum": 0.0,
+          "maximum": 300.0
+        },
+        "max_window_frames": {
+          "type": "integer",
+          "description": "Analysis-grid frames read into memory at once when a chunk is summarised.",
+          "default": 2000,
+          "minimum": 10,
+          "maximum": 200000
+        }
+      }
+    },
+    "collection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_depth": {
+          "type": "integer",
+          "description": "Learning depth for new collections: 0 deterministic only, 1 standard learning. Levels 2-3 are defined but not available in V0.3.2.",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 3
+        }
+      }
+    },
     "batch": {
       "type": "object",
       "additionalProperties": false,

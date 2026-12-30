@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -437,6 +437,199 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX idx_human_adjudications_subject ON human_adjudications(subject_kind, subject_id);
     """,
+    7: """
+    CREATE TABLE collections (
+        id TEXT PRIMARY KEY,                       -- COL-<random>, stable for the collection's lifetime
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        default_depth INTEGER NOT NULL DEFAULT 1 CHECK (default_depth BETWEEN 0 AND 3),
+        created_at TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE collection_entries (
+        id TEXT PRIMARY KEY,                       -- CEP-<random>: the episode's identity in the collection
+        collection_id TEXT NOT NULL REFERENCES collections(id),
+        position INTEGER NOT NULL,                 -- user-defined order; never inferred from file names
+        label TEXT NOT NULL DEFAULT '',
+        episode_number INTEGER,
+        depth_override INTEGER CHECK (depth_override IS NULL OR depth_override BETWEEN 0 AND 3),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed')),
+        created_at TEXT NOT NULL,
+        UNIQUE (collection_id, position)
+    );
+    CREATE TABLE collection_entry_sources (
+        entry_id TEXT NOT NULL REFERENCES collection_entries(id),
+        revision INTEGER NOT NULL,
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        source_sha256 TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('current', 'superseded')),
+        reason TEXT NOT NULL DEFAULT '',
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (entry_id, revision)
+    );
+    CREATE INDEX idx_entry_sources_episode ON collection_entry_sources(episode_id);
+    CREATE TABLE collection_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id TEXT NOT NULL REFERENCES collections(id),
+        entry_id TEXT,
+        kind TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE episode_acceptances (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only; the latest one bound to the current fingerprint counts
+        entry_id TEXT NOT NULL REFERENCES collection_entries(id),
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        learning_fingerprint TEXT NOT NULL,
+        depth INTEGER NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE learning_sessions (
+        id TEXT PRIMARY KEY,                       -- SES-<sha256 of the canonical manifest>[:16]
+        collection_id TEXT NOT NULL REFERENCES collections(id),
+        manifest_json TEXT NOT NULL,               -- never edited; an extension adds a new manifest revision
+        manifest_sha256 TEXT NOT NULL,
+        manifest_revision INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL CHECK (state IN ('DRAFT', 'PLANNED', 'APPROVED', 'RUNNING', 'PAUSED', 'REVIEW_REQUIRED',
+            'BUDGET_EXHAUSTED', 'USAGE_LIMIT', 'INTERRUPTED', 'COMPLETED', 'CANCELLED', 'FAILED', 'EXPIRED', 'VOID')),
+        pause_reason TEXT,
+        current_entry TEXT,
+        current_task TEXT,
+        checkpoint_json TEXT NOT NULL DEFAULT '{}',
+        expires_at TEXT NOT NULL,
+        started_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE session_manifests (
+        session_id TEXT NOT NULL REFERENCES learning_sessions(id),
+        revision INTEGER NOT NULL,
+        manifest_json TEXT NOT NULL,
+        manifest_sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, revision)
+    );
+    CREATE TABLE session_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only
+        session_id TEXT NOT NULL REFERENCES learning_sessions(id),
+        kind TEXT NOT NULL,
+        from_state TEXT,
+        to_state TEXT,
+        actor TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE session_approvals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only authorization provenance
+        session_id TEXT NOT NULL REFERENCES learning_sessions(id),
+        kind TEXT NOT NULL CHECK (kind IN ('approval', 'resume_confirmation', 'execution_confirmation', 'extension',
+            'recovery_decision', 'cancellation')),
+        manifest_revision INTEGER NOT NULL,
+        manifest_sha256 TEXT NOT NULL,
+        scope_json TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        confirmed_by TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE session_invocations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES learning_sessions(id),
+        seq INTEGER NOT NULL,
+        episode_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        purpose TEXT NOT NULL CHECK (purpose IN ('task', 'retry', 'reinspection')),
+        state TEXT NOT NULL CHECK (state IN ('reserved', 'attempted', 'completed', 'failed', 'unknown', 'released')),
+        ai_call_id INTEGER,
+        outcome TEXT,
+        usage_json TEXT NOT NULL DEFAULT '{}',
+        estimate_json TEXT NOT NULL DEFAULT '{}',
+        wall_ms INTEGER,
+        disk_bytes INTEGER,
+        resolution TEXT,
+        reserved_at TEXT NOT NULL,
+        attempted_at TEXT,
+        finished_at TEXT,
+        UNIQUE (session_id, seq)
+    );
+    ALTER TABLE ai_calls ADD COLUMN learning_session_id TEXT;
+    ALTER TABLE ai_calls ADD COLUMN session_invocation_id INTEGER;
+    CREATE TABLE review_items (
+        id TEXT PRIMARY KEY,                       -- RVI-<sha256 of class, episode and subject>[:16]
+        collection_id TEXT,
+        entry_id TEXT,
+        episode_id TEXT,
+        class TEXT NOT NULL,
+        blocking INTEGER NOT NULL,
+        scope TEXT NOT NULL,
+        subject_kind TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'decided', 'cleared', 'superseded')),
+        priority INTEGER NOT NULL,
+        policy_version TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_review_items_episode ON review_items(episode_id, state);
+    CREATE TABLE review_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only review history
+        item_id TEXT NOT NULL REFERENCES review_items(id),
+        kind TEXT NOT NULL,
+        from_state TEXT,
+        to_state TEXT,
+        actor TEXT NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE media_chunks (
+        id TEXT PRIMARY KEY,                       -- CHK-<episode short>-<start_ms>-<end_ms>-<plan fingerprint>
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        seq INTEGER NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL,
+        context_start_ms INTEGER NOT NULL,
+        context_end_ms INTEGER NOT NULL,
+        chunking_version TEXT NOT NULL,
+        source_sha256 TEXT NOT NULL,
+        boundary_reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL CHECK (status IN ('pending', 'complete', 'failed')),
+        summary_json TEXT NOT NULL DEFAULT '{}',
+        plan_fingerprint TEXT NOT NULL,            -- chunk length, overlap, search distance, version
+        updated_at TEXT NOT NULL,
+        UNIQUE (episode_id, plan_fingerprint, seq)
+    );
+    CREATE TABLE coverage_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only; the current state is the latest row per subject
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        subject_kind TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        chunk_id TEXT,
+        start_ms INTEGER,
+        end_ms INTEGER,
+        disposition TEXT NOT NULL,
+        importance TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        rule_version TEXT NOT NULL,
+        stage_key TEXT,
+        task_id TEXT,
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        recorded_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_ledger_subject ON coverage_ledger(episode_id, subject_kind, subject_id, id);
+    CREATE TABLE depth_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only
+        collection_id TEXT NOT NULL REFERENCES collections(id),
+        entry_id TEXT,
+        from_level INTEGER,
+        to_level INTEGER,
+        reason TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    """,
 }
 
 
@@ -500,6 +693,8 @@ class ProjectStore:
         current = self.schema_version()
         if current > SCHEMA_VERSION:
             raise StoreError(f"database schema {current} is newer than this UVLE ({SCHEMA_VERSION})")
+        if 0 < current < SCHEMA_VERSION:
+            self.backup_before_migration(current)
         for version in range(current + 1, SCHEMA_VERSION + 1):
             with self.transaction():
                 for statement in _split_sql(MIGRATIONS[version]):
@@ -511,6 +706,21 @@ class ProjectStore:
                 self.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
                                   (str(version),))
 
+    def backup_before_migration(self, current: int) -> Path:
+        """Consistent copy of an existing database before it is migrated (SQLite backup API), next to it under
+        ``backups/``. Migrations are transactional per version; the copy additionally keeps the pre-migration state of
+        an accepted workspace."""
+        folder = self.path.parent / "backups"
+        folder.mkdir(exist_ok=True)
+        stamp = now().replace(":", "").replace("-", "").replace(".", "")[:15]
+        target = folder / f"pre-schema{SCHEMA_VERSION}-from{current}-{stamp}.sqlite3"
+        dest = sqlite3.connect(str(target))
+        try:
+            self.conn.backup(dest)
+        finally:
+            dest.close()
+        return target
+
     def recover_interrupted(self) -> int:
         with self.transaction():
             cursor = self.conn.execute(
@@ -520,7 +730,29 @@ class ProjectStore:
             if self.schema_version() >= 3:
                 self.conn.execute("UPDATE learning_stages SET status='interrupted', updated_at=? WHERE status='running'",
                                   (now(),))
+            if self.schema_version() >= 7:
+                self._recover_sessions()
         return cursor.rowcount
+
+    def _recover_sessions(self) -> None:
+        """A session still RUNNING when the database is opened belongs to a process that ended (crash, kill,
+        restart). Its reserved-but-unstarted invocations are released; an invocation that was started but has no
+        recorded outcome becomes ``unknown`` and is never retried automatically (V0.3.2, ADR-026 §3.5)."""
+        from ..util.filelock import is_held, session_lock_path
+        stamp = now()
+        for row in self.conn.execute("SELECT id FROM learning_sessions WHERE state='RUNNING'").fetchall():
+            if is_held(session_lock_path(self.path, row["id"])):
+                continue                        # a live process is running it
+            self.conn.execute("UPDATE session_invocations SET state='released', finished_at=? WHERE session_id=? AND "
+                              "state='reserved'", (stamp, row["id"]))
+            unknown = self.conn.execute("UPDATE session_invocations SET state='unknown', finished_at=? WHERE "
+                                        "session_id=? AND state='attempted'", (stamp, row["id"])).rowcount
+            self.conn.execute("UPDATE learning_sessions SET state='INTERRUPTED', pause_reason=?, updated_at=? WHERE "
+                              "id=?", ("process ended while running" + (f"; {unknown} invocation(s) with unknown "
+                                       "outcome" if unknown else ""), stamp, row["id"]))
+            self.conn.execute("INSERT INTO session_events(session_id, kind, from_state, to_state, actor, detail_json, "
+                              "created_at) VALUES (?, 'interrupted', 'RUNNING', 'INTERRUPTED', 'system', ?, ?)",
+                              (row["id"], json.dumps({"unknown_invocations": unknown}), stamp))
 
     def _backfill_learning_domains(self) -> None:
         """v5 migration step. The domain is recorded only where stored data states it unambiguously: every

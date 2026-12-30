@@ -6,7 +6,7 @@ import sqlite3
 import unittest
 from itertools import product
 
-from tests.support import needs_ffmpeg
+from tests.support import needs_ffmpeg, same_rows, strip_schema7
 from tests.test_cli_v02 import run
 from tests.test_learning import FakeLearner, _LessonCase, pkg_index, record
 from uvle.learning import comprehension, coverage
@@ -346,6 +346,7 @@ class AcceptanceFixEngineTests(_LessonCase):
 
     def downgrade_to_v4(self, path):
         conn = sqlite3.connect(path)
+        strip_schema7(conn)
         conn.executescript("DROP TABLE episode_learning_settings; DROP TABLE comprehension_regrades; "
                            "DROP TABLE coverage_resolutions; DROP TABLE human_adjudications; "
                            "UPDATE meta SET value='4' WHERE key='schema_version';")
@@ -366,7 +367,7 @@ class AcceptanceFixEngineTests(_LessonCase):
             after = snapshot(store.conn)
             for table, rows in before.items():                          # existing artifacts untouched
                 if table != "meta":
-                    self.assertEqual(after[table], rows, table)
+                    self.assertTrue(same_rows(after[table], rows), table)
         finally:
             store.close()
 

@@ -49,40 +49,55 @@ _SKIP_ON_CLONE = {"project.sqlite3", "project.sqlite3-wal", "project.sqlite3-shm
 
 def clone_workspace(source: str, dest: str, config, project_root: Path) -> Workspace:
     """Copy a workspace for experiments: evidence, task packages and a consistent database snapshot (SQLite backup
-    API). Private reports and backups are not copied. The copy records what it was copied from."""
-    src = Workspace.open(source, config, project_root, view=True)
+    API). Private reports and backups are not copied. The copy records what it was copied from.
+
+    The source database is read through a read-only SQLite connection and is never opened as a project store, so
+    the source is not migrated, not recovered and not written: an accepted workspace keeps its schema. Only the copy
+    is migrated, when it is opened."""
+    from ..util.paths import PathIsolationError, safe_join
+    from ..workspace import workspaces_root
     try:
-        target = Workspace.create(dest, config, project_root)       # validates the name; refuses an existing path
-        target.store.close()
-        root = target.root
-        for sub in ("episodes", "ai", "reports"):
-            shutil.rmtree(root / sub)
-        (root / "project.sqlite3").unlink()
-        for item in src.root.iterdir():
-            if item.name in _SKIP_ON_CLONE or item.name == "workspace.json":
-                continue
-            if item.is_dir():
-                shutil.copytree(item, root / item.name)
-            else:
-                shutil.copy2(item, root / item.name)
-        (root / "reports").mkdir(exist_ok=True)
+        src_root = safe_join(workspaces_root(config, project_root), source)
+    except PathIsolationError as exc:
+        raise WorkspaceError(str(exc)) from exc
+    src_db = src_root / "project.sqlite3"
+    if not (src_root / "workspace.json").is_file() or not src_db.is_file():
+        raise WorkspaceError(f"no workspace named '{source}'")
+    target = Workspace.create(dest, config, project_root)           # validates the name; refuses an existing path
+    target.store.close()
+    root = target.root
+    for sub in ("episodes", "ai", "reports"):
+        shutil.rmtree(root / sub)
+    (root / "project.sqlite3").unlink()
+    for item in src_root.iterdir():
+        if item.name in _SKIP_ON_CLONE or item.name == "workspace.json":
+            continue
+        if item.is_dir():
+            shutil.copytree(item, root / item.name)
+        else:
+            shutil.copy2(item, root / item.name)
+    (root / "reports").mkdir(exist_ok=True)
+    reader = sqlite3.connect(src_db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
         conn = sqlite3.connect(root / "project.sqlite3")
         try:
-            src.store.conn.backup(conn)
+            reader.backup(conn)
         finally:
             conn.close()
-        stamp = now()
-        meta = json.loads((src.root / "workspace.json").read_text(encoding="utf-8"))
-        (root / "workspace.json").write_text(json.dumps(
-            meta | {"name": dest, "isolated_copy_of": source, "copied_at": stamp}, indent=2) + "\n", encoding="utf-8")
-        store = ProjectStore.open(root / "project.sqlite3", recover=False)
+    finally:
+        reader.close()
+    stamp = now()
+    meta = json.loads((src_root / "workspace.json").read_text(encoding="utf-8"))
+    (root / "workspace.json").write_text(json.dumps(
+        meta | {"name": dest, "isolated_copy_of": source, "copied_at": stamp}, indent=2) + "\n", encoding="utf-8")
+    store = ProjectStore.open(root / "project.sqlite3", recover=False)       # migrates the copy only
+    try:
         with store.transaction():
             store.conn.execute("UPDATE workspace SET name=? WHERE id=1", (dest,))
             store.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('isolated_copy_of', ?)",
                                (json.dumps({"source": source, "copied_at": stamp}),))
-        store.close()
     finally:
-        src.close()
+        store.close()
     return Workspace.open(dest, config, project_root)
 
 

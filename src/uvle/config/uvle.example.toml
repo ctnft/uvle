@@ -85,6 +85,24 @@ max_followup_calls = 3
 min_observation_chars = 20
 max_comprehension_cases = 40
 
+[session]
+max_calls_ceiling = 150                 # budget-bounded sessions (ADR-026): ceilings, not budgets
+max_episodes_ceiling = 10
+max_duration_hours_ceiling = 24.0
+max_disk_growth_mb_ceiling = 2048
+max_open_review_items_per_episode = 20
+max_open_review_items_per_session = 100
+token_estimate_margin = 1.5             # estimates only; provider usage is not known in advance
+
+[longvideo]
+chunk_seconds = 300
+overlap_seconds = 5.0
+boundary_search_seconds = 20.0
+max_window_frames = 2000
+
+[collection]
+default_depth = 1                       # 0 deterministic | 1 standard (2-3 not available in V0.3.2)
+
 [batch]
 sequential = true                # LOCKED
 max_videos_per_run = 5

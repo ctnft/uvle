@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 
-from tests.support import needs_ffmpeg
+from tests.support import needs_ffmpeg, same_rows, strip_schema7
 from tests.test_cli_v02 import run
 from tests.test_learning import FakeLearner, _LessonCase
 from tests.test_v03_acceptance_fixes import snapshot, snapshot_file
@@ -160,6 +160,7 @@ class HumanAdjudicationTests(_LessonCase):
         path = self.store.path
         self.ws.close()
         conn = sqlite3.connect(path)
+        strip_schema7(conn)
         conn.executescript("DROP TABLE human_adjudications; UPDATE meta SET value='5' WHERE key='schema_version';")
         conn.close()
         before = snapshot_file(path)
@@ -170,7 +171,7 @@ class HumanAdjudicationTests(_LessonCase):
             self.assertEqual(after["human_adjudications"], [])
             for table, rows in before.items():
                 if table != "meta":
-                    self.assertEqual(after[table], rows, table)
+                    self.assertTrue(same_rows(after[table], rows), table)
         finally:
             store.close()
 
