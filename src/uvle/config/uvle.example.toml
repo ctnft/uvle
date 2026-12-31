@@ -60,6 +60,16 @@ asr_device = "cpu"               # cpu | cuda
 asr_compute_type = "int8"
 min_coverage_ratio = 0.3
 
+[transcript_review]               # deterministic review aids; findings are never corrections or verification
+min_cue_ms = 300
+max_cue_ms = 10000
+max_chars_per_second = 25.0
+max_gap_seconds = 8.0
+max_leading_seconds = 15.0
+end_tolerance_seconds = 10.0
+repeat_ngram_words = 3
+glossary = []
+
 [ai]
 provider = "claude_code"         # LOCKED
 claude_executable = "claude"

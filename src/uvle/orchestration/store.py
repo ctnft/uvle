@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -629,6 +629,159 @@ MIGRATIONS: dict[int, str] = {
         actor TEXT NOT NULL,
         created_at TEXT NOT NULL
     );
+    """,
+    # V0.4 / V0.4.1: local library discovery, the global knowledge index and compiled Agent Skills (ADR-033..036).
+    8: """
+    CREATE TABLE library_scans (
+        id TEXT PRIMARY KEY,                       -- SCN-<sha256 of the manifest content>[:12]
+        root_path TEXT NOT NULL,                   -- the user-selected directory (local, private)
+        manifest_path TEXT NOT NULL,               -- workspace-relative
+        manifest_sha256 TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE library_roots (
+        collection_id TEXT PRIMARY KEY REFERENCES collections(id),
+        root_path TEXT NOT NULL,
+        last_scan_id TEXT,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE library_hash_cache (
+        path_key TEXT PRIMARY KEY,                 -- normcase of the absolute path
+        size_bytes INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        hashed_at TEXT NOT NULL
+    );
+    CREATE TABLE global_knowledge (
+        knowledge_id TEXT PRIMARY KEY REFERENCES knowledge_records(id),
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        kind TEXT NOT NULL,
+        attribution TEXT NOT NULL,
+        claim_class TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('authoritative', 'clarification_only', 'excluded')),
+        role_reason TEXT NOT NULL,
+        record_sha256 TEXT NOT NULL,
+        index_fingerprint TEXT NOT NULL,           -- record digest + role + index version
+        terms_json TEXT NOT NULL DEFAULT '[]',
+        index_version TEXT NOT NULL,
+        indexed_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_global_knowledge_episode ON global_knowledge(episode_id, role);
+    CREATE TABLE knowledge_terms (
+        knowledge_id TEXT NOT NULL REFERENCES global_knowledge(knowledge_id) ON DELETE CASCADE,
+        term TEXT NOT NULL,
+        PRIMARY KEY (knowledge_id, term)
+    );
+    CREATE INDEX idx_knowledge_terms_term ON knowledge_terms(term);
+    CREATE TABLE knowledge_concepts (
+        id TEXT PRIMARY KEY,                       -- CON-<sha256 of the normalised label>[:12]
+        label TEXT NOT NULL,
+        normalized TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE knowledge_concept_links (
+        knowledge_id TEXT NOT NULL REFERENCES global_knowledge(knowledge_id) ON DELETE CASCADE,
+        concept_id TEXT NOT NULL REFERENCES knowledge_concepts(id),
+        how TEXT NOT NULL,                         -- term_field | defined_term_mention
+        PRIMARY KEY (knowledge_id, concept_id)
+    );
+    CREATE TABLE knowledge_relations (
+        id TEXT PRIMARY KEY,                       -- REL-<sha256 of from, to, relation, method>[:16]
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        to_kind TEXT NOT NULL CHECK (to_kind IN ('knowledge', 'concept')),
+        relation TEXT NOT NULL CHECK (relation IN ('introduces', 'defines', 'explains', 'demonstrates', 'extends',
+            'clarifies', 'reinforces', 'contradicts', 'qualifies', 'supersedes', 'depends_on', 'example_of',
+            'possible_duplicate')),
+        origin TEXT NOT NULL CHECK (origin IN ('source_record', 'deterministic_candidate', 'human')),
+        status TEXT NOT NULL CHECK (status IN ('candidate', 'source_stated', 'confirmed', 'rejected', 'stale')),
+        method TEXT NOT NULL,
+        score REAL,
+        basis_fingerprint TEXT NOT NULL,           -- digests of both ends when it was derived
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_knowledge_relations_from ON knowledge_relations(from_id);
+    CREATE INDEX idx_knowledge_relations_to ON knowledge_relations(to_id);
+    CREATE TABLE knowledge_relation_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only
+        relation_id TEXT NOT NULL REFERENCES knowledge_relations(id),
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE knowledge_index_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only revision history of the global index
+        knowledge_id TEXT NOT NULL,
+        event TEXT NOT NULL,                       -- indexed | updated | role_changed | removed
+        detail_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE skill_builds (
+        id TEXT PRIMARY KEY,                       -- SKB-<skill>-v<version>
+        skill_name TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('generated_draft', 'source_grounded_draft', 'reviewed', 'released',
+            'withdrawn')),
+        compiler_version TEXT NOT NULL,
+        spec_sha256 TEXT NOT NULL,
+        collection_id TEXT REFERENCES collections(id),
+        package_path TEXT NOT NULL,                -- workspace-relative, immutable once written
+        package_sha256 TEXT NOT NULL,
+        dependency_fingerprint TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        validation_json TEXT NOT NULL,
+        parent_build_id TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (skill_name, version)
+    );
+    CREATE TABLE skill_modules (
+        build_id TEXT NOT NULL REFERENCES skill_builds(id),
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        dependency_fingerprint TEXT NOT NULL,
+        PRIMARY KEY (build_id, path)
+    );
+    CREATE TABLE skill_status_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,      -- append-only
+        build_id TEXT NOT NULL REFERENCES skill_builds(id),
+        from_status TEXT,
+        to_status TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    );
+    """,
+    9: """
+    CREATE TABLE transcript_assessments (                -- cache of deterministic findings; never a verification
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        rules_version TEXT NOT NULL,
+        rules_sha256 TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        findings_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (revision_id, rules_sha256)
+    );
+    CREATE TABLE transcript_cue_reviews (                -- append-only; the user's own cue/range decisions
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        cue_sha256 TEXT NOT NULL,                        -- binds the decision to the exact cue content and timing
+        start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('checked_ok', 'needs_correction', 'uncertain', 'cleared')),
+        concerns_json TEXT NOT NULL DEFAULT '[]',
+        note TEXT NOT NULL DEFAULT '',
+        evidence TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL CHECK (actor = 'user'),
+        batch_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_cue_reviews_revision ON transcript_cue_reviews(revision_id, seq);
     """,
 }
 

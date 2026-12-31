@@ -84,6 +84,7 @@ def clone_workspace(source: str, dest: str, config, project_root: Path) -> Works
             reader.backup(conn)
         finally:
             conn.close()
+        baseline = table_fingerprints(reader)
     finally:
         reader.close()
     stamp = now()
@@ -96,9 +97,25 @@ def clone_workspace(source: str, dest: str, config, project_root: Path) -> Works
             store.conn.execute("UPDATE workspace SET name=? WHERE id=1", (dest,))
             store.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('isolated_copy_of', ?)",
                                (json.dumps({"source": source, "copied_at": stamp}),))
+            store.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('clone_baseline', ?)",
+                               (json.dumps(baseline, sort_keys=True),))
     finally:
         store.close()
     return Workspace.open(dest, config, project_root)
+
+
+def table_fingerprints(conn) -> dict[str, str]:
+    """Content hash of every table of a database (read-only use), used to prove a workspace is unchanged."""
+    import hashlib
+    out = {}
+    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND "
+                                "name NOT LIKE 'knowledge_fts%' ORDER BY name").fetchall():
+        digest = hashlib.sha256()
+        for row in conn.execute(f"SELECT * FROM [{name}] ORDER BY rowid"):
+            digest.update(json.dumps(list(row), default=str, ensure_ascii=False).encode("utf-8"))
+            digest.update(b"\n")
+        out[name] = digest.hexdigest()
+    return out
 
 
 def isolated_copy_of(ws: Workspace) -> str | None:

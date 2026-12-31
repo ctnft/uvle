@@ -378,6 +378,69 @@
         }
       }
     },
+    "transcript_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_cue_ms": {
+          "type": "integer",
+          "description": "Cues shorter than this are listed for review (heuristic).",
+          "default": 300,
+          "minimum": 0,
+          "maximum": 60000
+        },
+        "max_cue_ms": {
+          "type": "integer",
+          "description": "Cues longer than this are listed for review (heuristic).",
+          "default": 10000,
+          "minimum": 500,
+          "maximum": 600000
+        },
+        "max_chars_per_second": {
+          "type": "number",
+          "description": "Reading speeds above this are listed for review (heuristic).",
+          "default": 25.0,
+          "minimum": 1,
+          "maximum": 200
+        },
+        "max_gap_seconds": {
+          "type": "number",
+          "description": "Silence between cues longer than this is listed for review.",
+          "default": 8.0,
+          "minimum": 0.5,
+          "maximum": 3600
+        },
+        "max_leading_seconds": {
+          "type": "number",
+          "description": "A first cue starting later than this is listed for review.",
+          "default": 15.0,
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "end_tolerance_seconds": {
+          "type": "number",
+          "description": "Transcript ending this much before the video, or after it, is listed for review.",
+          "default": 10.0,
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "repeat_ngram_words": {
+          "type": "integer",
+          "description": "Word n-gram length used to detect repeated phrases (0 = off).",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 10
+        },
+        "glossary": {
+          "type": "array",
+          "description": "Technical terms you expect; close variants in a transcript are listed for review (never replaced).",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "ai": {
       "type": "object",
       "additionalProperties": false,

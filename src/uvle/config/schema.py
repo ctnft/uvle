@@ -27,6 +27,7 @@ class Field:
     minimum: float | None = None
     maximum: float | None = None
     locked: bool = False
+    allow_empty: bool = False   # lists only
 
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mpeg", ".mpg")
@@ -123,6 +124,24 @@ SPEC: dict[str, dict[str, Field]] = {
         "asr_compute_type": Field(str, "int8", "ASR numeric precision.", choices=("int8", "int8_float16", "float16", "float32")),
         "min_coverage_ratio": Field(float, 0.3, "Subtitles covering less of the video than this are "
                                     "reported as not usable (ASR would be required).", minimum=0, maximum=1),
+    },
+    "transcript_review": {
+        "min_cue_ms": Field(int, 300, "Cues shorter than this are listed for review (heuristic).", minimum=0,
+                            maximum=60000),
+        "max_cue_ms": Field(int, 10000, "Cues longer than this are listed for review (heuristic).", minimum=500,
+                            maximum=600000),
+        "max_chars_per_second": Field(float, 25.0, "Reading speeds above this are listed for review (heuristic).",
+                                      minimum=1, maximum=200),
+        "max_gap_seconds": Field(float, 8.0, "Silence between cues longer than this is listed for review.",
+                                 minimum=0.5, maximum=3600),
+        "max_leading_seconds": Field(float, 15.0, "A first cue starting later than this is listed for review.",
+                                     minimum=0, maximum=3600),
+        "end_tolerance_seconds": Field(float, 10.0, "Transcript ending this much before the video, or after it, is "
+                                       "listed for review.", minimum=0, maximum=3600),
+        "repeat_ngram_words": Field(int, 3, "Word n-gram length used to detect repeated phrases (0 = off).",
+                                    minimum=0, maximum=10),
+        "glossary": Field(list, [], "Technical terms you expect; close variants in a transcript are listed for "
+                          "review (never replaced).", allow_empty=True),
     },
     "ai": {
         "provider": Field(str, "claude_code", "Only the official, locally authenticated Claude Code CLI "
@@ -275,7 +294,7 @@ def validate(data: Any) -> list[str]:
                 errors.append(f"{name} must be >= {field.minimum:g}")
             if field.maximum is not None and value > field.maximum:
                 errors.append(f"{name} must be <= {field.maximum:g}")
-            if field.type is list and not value:
+            if field.type is list and not value and not field.allow_empty:
                 errors.append(f"{name} must not be empty")
     errors.extend(_cross_field_errors(data))
     return errors
@@ -307,6 +326,10 @@ def _cross_field_errors(data: dict) -> list[str]:
     important = visual.get("important_interval_seconds", vd["important_interval_seconds"].default)
     if _num(fps) and _num(important) and fps * important < 2 - 1e-9:
         errors.append("visual.analysis_fps must be >= 2 / visual.important_interval_seconds")
+    review = data.get("transcript_review", {}) if isinstance(data.get("transcript_review"), dict) else {}
+    glossary = review.get("glossary")
+    if isinstance(glossary, list) and any(not isinstance(t, str) or not t.strip() for t in glossary):
+        errors.append("transcript_review.glossary entries must be non-empty strings")
     terms = visual.get("transcript_cue_terms")
     if isinstance(terms, list) and any(t != t.lower() or not t.strip() for t in terms if isinstance(t, str)):
         errors.append("visual.transcript_cue_terms entries must be non-empty lower-case strings")
@@ -333,7 +356,8 @@ def json_schema() -> dict:
                                      "default": f.default}
             if f.type is list:
                 entry["items"] = {"type": "string"}
-                entry["minItems"] = 1
+                if not f.allow_empty:
+                    entry["minItems"] = 1
             if f.choices is not None:
                 entry["enum"] = list(f.choices)
             if f.minimum is not None:

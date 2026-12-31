@@ -94,8 +94,33 @@ V7_TABLES = ("collections", "collection_entries", "collection_entry_sources", "c
              "session_invocations", "review_items", "review_events", "media_chunks", "coverage_ledger", "depth_events")
 
 
+V8_TABLES = ("library_scans", "library_roots", "library_hash_cache", "knowledge_terms", "knowledge_concept_links",
+             "knowledge_concepts", "knowledge_relation_events", "knowledge_relations", "knowledge_index_events",
+             "global_knowledge", "skill_modules", "skill_status_events", "skill_builds")
+
+
+V9_TABLES = ("transcript_cue_reviews", "transcript_assessments")
+
+
+def strip_schema9(conn) -> None:
+    """Remove what migration 9 added (sqlite3 connection)."""
+    for table in V9_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.commit()
+
+
+def strip_schema8(conn) -> None:
+    """Remove what migrations 8 and 9 added (sqlite3 connection)."""
+    strip_schema9(conn)
+    for table in V8_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.execute("DROP TABLE IF EXISTS knowledge_fts")
+    conn.commit()
+
+
 def strip_schema7(conn) -> None:
-    """Remove what migration 7 added, so a test can rebuild a genuine older schema (sqlite3 connection)."""
+    """Remove what migrations 7 and 8 added, so a test can rebuild a genuine schema 6 (sqlite3 connection)."""
+    strip_schema8(conn)
     for table in V7_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.execute("ALTER TABLE ai_calls DROP COLUMN learning_session_id")

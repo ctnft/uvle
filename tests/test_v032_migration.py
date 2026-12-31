@@ -59,7 +59,7 @@ class Migration7Tests(_LessonCase):
                 self.assertEqual(after[table], rows, table)
         finally:
             store.close()
-        backups = sorted((self.path.parent / "backups").glob("pre-schema7-from6-*.sqlite3"))
+        backups = sorted((self.path.parent / "backups").glob(f"pre-schema{SCHEMA_VERSION}-from6-*.sqlite3"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(version(backups[0]), 6)
         self.assertEqual(snapshot_file(backups[0]), self.before)
