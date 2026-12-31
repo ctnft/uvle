@@ -61,6 +61,10 @@ def check(config, project_root: Path, pilot: str, target: str) -> dict[str, Any]
     pc = _ro(p_root / "project.sqlite3")
     tc = _ro(t_root / "project.sqlite3")
     try:
+        way = pc.execute("SELECT value FROM meta WHERE key='learning_pathway'").fetchone()
+        if way is not None and way["value"] != "strict":
+            problems.append(f"the pilot uses the {way['value']} learning pathway: its knowledge never replaces a strict "
+                            "workspace (ADR-039)")
         row = pc.execute("SELECT value FROM meta WHERE key='clone_baseline'").fetchone()
         if row is None:
             problems.append("the pilot has no recorded baseline of the target (copied before V0.4); it cannot be "

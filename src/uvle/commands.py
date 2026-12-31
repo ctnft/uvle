@@ -58,6 +58,10 @@ def cmd_workspace(args, config, root) -> int:
     if args.workspace_command == "clone":
         from .learning.experiment import clone_workspace
         ws = clone_workspace(args.source, args.name, config, root)
+        if args.provisional:
+            from .learning.provisional import NOT_ACTIVE, mark_workspace
+            mark_workspace(ws)
+            print(f"marked as a provisional workspace; {NOT_ACTIVE}")
         print(f"created isolated copy {ws.name} of {args.source} at {ws.root}")
         ws.close()
         return 0
@@ -306,6 +310,11 @@ def cmd_cache(args, config, root) -> int:
 # -- AI pilot ----------------------------------------------------------------------------------
 def _runner(ws: Workspace, max_calls: int) -> ClaudeCodeRunner:
     c = ws.config
+    from .learning.provisional import PathwayError, require_active
+    try:
+        require_active(ws.store, c)
+    except PathwayError as exc:
+        raise AIPolicyError(str(exc)) from exc
     budget = min(max_calls, c.get("ai", "max_calls_per_run"))
     return ClaudeCodeRunner(ws.store, c.get("ai", "claude_executable"), c.get("ai", "call_timeout_seconds"),
                             c.get("ai", "model"), budget)

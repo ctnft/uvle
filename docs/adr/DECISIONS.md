@@ -859,3 +859,69 @@ that can be compared with the transcript.
 **Alternatives rejected.** Tesseract or RapidOCR (a new dependency that is not needed for these captions);
 comparing one midpoint frame per cue (captions and cues have different boundaries); the FFmpeg `whisper` filter (needs a
 model download, and showed no measured advantage); AI calls for OCR (cost).
+
+## ADR-039: Evidence provenance, transcript reconciliation and a provisional multimodal pathway (2026-12-31; parts A to C implemented, part D PROPOSED and not active)
+
+**Context.** The owner clarified that every supplied subtitle file was generated with Whisper. The author of the
+videos publishes no transcript; the videos carry burned-in captions. The subtitles are therefore a derived machine
+artifact, and requiring a person to perfect each one before any learning does not scale (88 episodes, 4 026 cues).
+
+**A. Provenance** (`core/provenance.py`). Source evidence: video, audio, burned-in captions, frames. Derived: the
+supplied SRT, OCR text, local ASR, visual observations, reconciled transcripts. Human: reviewed corrections, verified
+revisions. Agreement counts *source channels* (audio, caption, visual), never machine outputs: a Whisper SRT and a
+second Whisper run are one witness. The origin of a collection's subtitles is recorded only as the owner's statement
+(`collection declare-origin … --yes`); it is never inferred.
+
+**B. Reconciliation** (`library/reconcile.py`, `collection reconcile`, migration 11). A separate artifact built from
+the stored ADR-038 comparison; nothing is extracted again. Each difference has a category, a disposition, a reason and
+its evidence.
+- Applied: a close spelling or technical term that the captions show repeatedly in the course, or other words where
+  caption and audio agree against the transcript.
+- Never applied: anything with a number, unit, direction, strength, negation, condition or trading side; a transcript
+  word that is itself a word used in the course; another form of a word; a spelling the captions show only once.
+- Unresolved, with both readings kept: condensed captions, missing speech, unreadable evidence.
+- Formatting differences keep the original wording.
+- The artifact is stale when the revision or its comparison changes. It is not a revision and never becomes one by
+  itself.
+
+**Two dimensions, no new transcript state.** `collection evidence-status` shows the machine dimension (`NOT_ASSESSED`,
+`MACHINE_ASSESSED`, `MACHINE_RECONCILED`) next to the human one (`RAW`, `HUMAN_REVIEW`, `HUMAN_VERIFIED`, plus whether
+cues were partially reviewed). The machine dimension is derived from artifacts and never sets the human one.
+
+**C. Claim-level review** (`library/claims.py`, `knowledge claims`, `knowledge claim-decide … --yes`). Each knowledge
+record is shown with its video times, frames, transcript, caption and ASR text, open differences, limits and index
+role. Decisions are append-only and bound to the record's digest. A decision covers one record. It does not verify a
+transcript and does not change the record's role.
+
+**D. Provisional learning pathway: implemented, tested, NOT ACTIVE.** `learning/provisional.py`.
+- It exists only in an isolated copy marked at creation (`workspace clone --provisional`); the mark is permanent.
+- The locked field `learning.provisional_pathway` is `false`. While it is, the runner, the learning engine and session
+  creation refuse every model call in such a workspace. The strict pathway never reads the reconciled text.
+- Its synthesis prompt (`learn-synthesis-provisional-v1`) says that the transcript is machine-generated, passes the
+  captions and undecided readings along, and forbids choosing between them.
+- On top of the unchanged validator, a record that rests on an undecided difference, or a narrated number that no
+  caption confirms, is lowered to `flagged`.
+- Records carry `pathway: provisional` and their support labels for good, even if the transcript is verified later.
+  They are never `authoritative`, a provisional workspace compiles no Skill, and it can never be promoted.
+- Sessions name the pathway in their manifest. A strict approval cannot be used for provisional work or the reverse.
+
+**Conflicts with existing policy that activation would need the owner to resolve**
+
+| Existing rule | Conflict | Exact proposed change |
+|---|---|---|
+| CLAUDE.md rule 18; `learning.require_human_verified_transcript` (locked) | "Transcript-dependent learning passes run only on a HUMAN_VERIFIED revision" | Add: "Exception (ADR-039): in a workspace marked provisional, inside an approved provisional session, they may run on a machine-reconciled transcript. The results are never authoritative." The field stays locked and true |
+| `learning.provisional_pathway` (locked, false); CLAUDE.md rule 10 | Locked fields are invariants | The owner's approval changes the locked value to `true` in one reviewed commit |
+| ADR-015 (transcript-dependent learning needs verification) | Same as the first row | ADR-015 stays in force for the strict pathway; ADR-039 is named as its only exception |
+| docs/ACCEPTANCE_CRITERIA.md L-2 | Passes refuse a transcript that is not HUMAN_VERIFIED | Limit L-2 to the strict pathway; add a criterion for the isolation of provisional results |
+| ADR-026, CLAUDE.md rule 12 | Existing approvals cover strict work only | No change: a provisional session needs its own manifest, budget and approval |
+| ADR-032, ADR-034, ADR-035, ADR-036 | Eligibility, index, Skills and promotion assume verified transcripts | No change: provisional results stay outside all four |
+
+**Open question for a later decision (not implemented).** Whether a confirmed claim could make one record
+authoritative without verification of the whole transcript. If the owner wants it, the proposed minimum is: the
+record is re-derived in a strict workspace, every cited cue has a current `checked_ok` decision, no cited cue has an
+undecided difference, the claim decision matches the current digest, and the Skill discloses "claim reviewed,
+transcript not verified". Until then only the strict pathway produces authoritative knowledge.
+
+**Alternatives rejected.** Relaxing the locked rule (silently weakens every existing guarantee); a new value in the
+transcript state enum (mixes machine and human dimensions); storing provisional records next to strict ones (one missed
+filter would leak them into a Skill).

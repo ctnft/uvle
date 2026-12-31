@@ -82,6 +82,19 @@ def add_collection(csub) -> None:
                                                        "the private reports folder (your files are never written)"))
     cc.add_argument("collection")
     cc.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    do = _w(csub.add_parser("declare-origin", help="Record how the supplied subtitle files were made (your statement; "
+                                                   "needs --yes)"))
+    do.add_argument("collection")
+    do.add_argument("origin", choices=("whisper_generated_srt", "supplied_transcript"))
+    do.add_argument("--note", required=True)
+    do.add_argument("--yes", action="store_true")
+    rc = _w(csub.add_parser("reconcile", help="Build separate machine-reconciled transcripts from the stored "
+                                              "comparisons (no AI; your files, revisions and states never change)"))
+    rc.add_argument("collection")
+    rc.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    es = _w(csub.add_parser("evidence-status", help="Machine assessment and human verification per episode, as two "
+                                                    "separate dimensions (read-only)"))
+    es.add_argument("collection")
     ch = _w(csub.add_parser("changes", help="Subtitles that changed on disk and the revision each would become "
                                             "(strictly read-only)"))
     ch.add_argument("collection")
@@ -113,6 +126,16 @@ def add_knowledge(knsub) -> None:
     a.add_argument("to_id")
     a.add_argument("--note", required=True)
     a.add_argument("--yes", action="store_true")
+    cl = _w(knsub.add_parser("claims", help="Knowledge records with their evidence, for claim-level review; also writes "
+                                            "a local page (no AI)"))
+    cl.add_argument("collection")
+    cl.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    cd = _w(knsub.add_parser("claim-decide", help="Record your decision about one record; it never verifies a "
+                                                  "transcript (needs --yes)"))
+    cd.add_argument("knowledge_id")
+    cd.add_argument("decision", choices=("claim_confirmed", "claim_rejected", "needs_correction", "uncertain"))
+    cd.add_argument("--note", required=True)
+    cd.add_argument("--yes", action="store_true")
     _w(knsub.add_parser("index-status", help="Global index summary (read-only)"))
 
 
@@ -165,7 +188,8 @@ def add_workspace(wsub) -> None:
 
 # -- handlers ---------------------------------------------------------------------------------------------------
 V04_COLLECTION = ("scan", "import", "prepare", "inventory", "transcripts", "transcript-verify", "rescan",
-                  "transcript-review", "review-sheets", "verify-manifest", "changes", "apply-changes", "caption-review", "caption-report", "caption-candidates")
+                  "transcript-review", "review-sheets", "verify-manifest", "changes", "apply-changes", "caption-review",
+                  "caption-report", "caption-candidates", "declare-origin", "reconcile", "evidence-status")
 V04_TRANSCRIPT = ("assess", "cue-review")
 
 
@@ -202,7 +226,8 @@ def cmd_transcript_review(args, config, root) -> int:
         return _err(exc)
     finally:
         ws.close()
-V04_KNOWLEDGE = ("build", "search", "relations", "relation-decide", "relate", "index-status")
+V04_KNOWLEDGE = ("build", "search", "relations", "relation-decide", "relate", "index-status", "claims",
+                 "claim-decide")
 
 
 def _caption_text(rep: dict, *, limit: int) -> str:
@@ -218,11 +243,13 @@ def _caption_text(rep: dict, *, limit: int) -> str:
 
 
 def cmd_collection(args, config, root) -> int:
-    from .library import caption_review as cr, importer, scan as sc, transcript_review as tr
+    from .collection import manifest as cm
+    from .library import caption_review as cr, importer, reconcile, scan as sc, transcript_review as tr
     from .transcript import changes
     from .transcript.revisions import RevisionError
     sub = args.collection_command
-    ws = _open(args, config, root, view=sub in ("inventory", "transcripts", "changes", "caption-report"))
+    ws = _open(args, config, root, view=sub in ("inventory", "transcripts", "changes", "caption-report",
+                                                "evidence-status"))
     try:
         if sub == "scan":
             overrides = importer.load_overrides(args.overrides)
@@ -342,6 +369,35 @@ def cmd_collection(args, config, root) -> int:
                                            [f"#{s['position']}: skipped, {s['reason']}" for s in out["skipped"]] +
                                            [f"folder: {out['directory']}", out["note"]]))
             return 0
+        if sub == "declare-origin":
+            out = reconcile.declare_origin(ws, args.collection, args.origin, note=args.note, confirmed=args.yes)
+            _out(out, args.json, f"{out['collection']}: subtitles are recorded as {out['origin']}")
+            return 0
+        if sub == "reconcile":
+            out = reconcile.reconcile_collection(ws, args.collection, entries=args.entries)
+            t, few = out["totals"], len(out["episodes"]) <= 3
+            lines = [f"reconciled {len(out['episodes'])} episode(s), {t['cues']} cues: {t['changed_cues']} changed, "
+                     f"{t['cues_needing_review']} need your review, {t['cues_unresolved']} unresolved",
+                     "differences: " + "  ".join(f"{k}={v}" for k, v in t["dispositions"].items()),
+                     "categories: " + "  ".join(f"{k}={v}" for k, v in t["categories"].items())]
+            for e in out["episodes"] if few else []:
+                lines.append(f"#{e['position']} {e['id']} (revision {e['revision']})")
+                for c in e["changes"]:
+                    lines += [f"  cue {c['seq']} at {c['start']}", f"    original:   {c['original']}",
+                              f"    reconciled: {c['reconciled']}", f"    caption:    {c['caption']}",
+                              f"    audio:      {c['audio'] or 'not run'}", f"    why:        {'; '.join(c['reasons'])}"]
+                lines.append(f"  files: {e['files']['srt']}")
+            lines += [f"#{s['position']}: skipped, {s['reason']}" for s in out["skipped"]]
+            _out(out, args.json, "\n".join(lines + [out["note"]]))
+            return 0
+        if sub == "evidence-status":
+            col = cm.get(ws.store, args.collection)
+            rows = [{"position": e["position"]} | reconcile.evidence_state(ws, e["episode_id"])
+                    for e in cm.entries(ws.store, col["id"])]
+            _out(rows, args.json, "\n".join(f"#{r['position']} r{r.get('revision')}  machine={r['machine']}  "
+                                            f"human={r['human']}{' (partially reviewed)' if r['partially_reviewed'] else ''}"
+                                            f"  origin={r.get('origin')}" for r in rows))
+            return 0
         if sub == "changes":
             out = importer.detect_changes(ws, args.collection)
             lines = [f"checked {out['checked']} entries: {len(out['transcript_changes'])} changed subtitle(s), "
@@ -371,6 +427,8 @@ def cmd_collection(args, config, root) -> int:
 
 def cmd_knowledge(args, config, root) -> int:
     from .kb import index as kb
+    from .library import claims
+    from .library.transcript_review import ReviewError
     sub = args.knowledge_command
     ws = _open(args, config, root, view=sub in ("search", "relations", "index-status"))
     try:
@@ -410,11 +468,19 @@ def cmd_knowledge(args, config, root) -> int:
                                      confirmed=args.yes)
             _out(out, args.json, f"{out['id']}: {out['relation']} {out['status']}")
             return 0
+        if sub == "claims":
+            out = claims.write_sheet(ws, args.collection, entries=args.entries)
+            _out(out, args.json, f"{out['claims']} claim(s)\nopen: {out['page']}")
+            return 0
+        if sub == "claim-decide":
+            out = claims.decide(ws, args.knowledge_id, args.decision, note=args.note, confirmed=args.yes)
+            _out(out, args.json, f"{out['knowledge_id']}: {out['decision']}; {out['note']}")
+            return 0
         if sub == "index-status":
             out = kb.status(store)
             _out(out, args.json, json.dumps(out, indent=1))
             return 0
-    except kb.IndexError_ as exc:
+    except (kb.IndexError_, ReviewError) as exc:
         return _err(exc)
     finally:
         ws.close()

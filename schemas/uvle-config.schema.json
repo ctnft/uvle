@@ -651,6 +651,13 @@
           "const": true,
           "x-uvle-locked": true
         },
+        "provisional_pathway": {
+          "type": "boolean",
+          "description": "Provisional multimodal learning in separate, marked workspaces (ADR-039). Implemented but not activated.",
+          "default": false,
+          "const": false,
+          "x-uvle-locked": true
+        },
         "require_critical_coverage": {
           "type": "boolean",
           "description": "An episode is never marked learned while CRITICAL evidence is uninspected.",

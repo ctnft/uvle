@@ -105,8 +105,13 @@ V9_TABLES = ("transcript_cue_reviews", "transcript_assessments")
 V10_TABLES = ("transcript_comparisons", "asr_runs", "caption_reads")
 
 
+V11_TABLES = ("claim_reviews", "transcript_reconciliations", "transcript_origins")
+
+
 def strip_schema10(conn) -> None:
-    """Remove what migration 10 added (sqlite3 connection)."""
+    """Remove what migrations 10 and 11 added (sqlite3 connection)."""
+    for table in V11_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
     for table in V10_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.commit()

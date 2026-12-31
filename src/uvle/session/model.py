@@ -25,6 +25,7 @@ from typing import Any
 
 from ..collection import depth, manifest as cm, review, scopes
 from ..config.schema import SPEC
+from ..learning import provisional
 from ..learning.records import (ANSWERS_PROMPT_VERSION, SYNTHESIS_PROMPT_VERSION, VISUAL_PROMPT_VERSION)
 from ..orchestration.store import ProjectStore, now
 from ..util.hashing import fingerprint, sha256_bytes
@@ -91,6 +92,9 @@ def canonical(data: dict) -> bytes:
 def build_manifest(ws, collection_ref: str, *, entries: list[str] | None, budgets: dict[str, Any],
                    operations: list[str], expires_in_hours: float, estimate: dict | None = None) -> dict:
     store, cfg = ws.store, ws.config
+    way = provisional.pathway(store)
+    if way == provisional.PROVISIONAL and not provisional.activated(cfg):
+        raise SessionError(provisional.NOT_ACTIVE)
     col = cm.get(store, collection_ref)
     all_entries = cm.entries(store, col["id"])
     if entries:
@@ -147,6 +151,10 @@ def build_manifest(ws, collection_ref: str, *, entries: list[str] | None, budget
                                      if k in scopes.LEARNING_SCOPES},
                           "locked": locked_config(cfg)},
         "policies": policy_versions(),
+        # Only a provisional session carries the field: strict manifests keep their form, and neither can stand in
+        # for the other.
+        **({"learning_pathway": way, "provisional_prompt": provisional.PROVISIONAL_PROMPT_VERSION}
+           if way == provisional.PROVISIONAL else {}),
         "operations": sorted(set(operations), key=OPERATIONS.index),
         "budgets": b,
         "review_policy": {"policy_version": review.POLICY_VERSION,
@@ -258,6 +266,13 @@ def scope_problems(ws, sess: dict) -> list[str]:
     out = []
     if m["workspace"] != store.workspace_name():
         out.append("workspace differs")
+    way = provisional.pathway(store)
+    if m.get("learning_pathway", provisional.STRICT) != way:
+        out.append(f"the session was approved for the {m.get('learning_pathway', provisional.STRICT)} pathway, the "
+                   f"workspace is {way}")
+    elif way == provisional.PROVISIONAL and (not provisional.activated(ws.config) or m.get("provisional_prompt") !=
+                                             provisional.PROVISIONAL_PROMPT_VERSION):
+        out.append("the provisional pathway is not activated, or its prompt changed")
     current = {e["id"]: e for e in cm.entries(store, m["collection"]["id"], include_removed=True)}
     for b in m["episodes"]:
         e = current.get(b["entry_id"])

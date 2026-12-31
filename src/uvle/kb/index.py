@@ -27,6 +27,7 @@ import unicodedata
 from typing import Any, Iterable
 
 from ..learning import adjudication
+from ..learning.provisional import is_provisional_record
 from ..orchestration.store import now
 from ..util.hashing import fingerprint, sha256_bytes
 
@@ -109,6 +110,8 @@ def roles_for_episode(ws, episode_id: str, learned: bool) -> dict[str, tuple[str
         elif row["claim_class"] not in AUTHORITATIVE_CLAIMS:
             out[row["id"]] = ("clarification_only", f"{row['claim_class']}: not an instructor claim or an "
                                                     "evidence-derived conclusion")
+        elif is_provisional_record(row["record_json"]):
+            out[row["id"]] = ("clarification_only", "provisional multimodal learning: never authoritative (ADR-039)")
         else:
             reason = "eligible " + row["claim_class"]
             if dec and dec["decision"] == "confirm_supported":

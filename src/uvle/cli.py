@@ -66,6 +66,8 @@ def _add_v02_commands(commands) -> None:
                                           "database snapshot; not reports or backups)")
     clone.add_argument("source")
     clone.add_argument("name", help="Name of the copy")
+    clone.add_argument("--provisional", action="store_true", help="Mark the copy for the provisional pathway (ADR-039; "
+                                                                  "not activated: no model call is possible in it)")
     lst = wsub.add_parser("list", help="List workspaces")
     lst.add_argument("--json", action="store_true")
     from .commands_v04 import add_workspace

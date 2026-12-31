@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -817,6 +817,33 @@ MIGRATIONS: dict[int, str] = {
         results_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         PRIMARY KEY (revision_id, inputs_sha256)
+    );
+    """,
+    11: """
+    CREATE TABLE transcript_origins (                    -- the owner's statement of how the subtitles were made
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        collection_id TEXT NOT NULL REFERENCES collections(id),
+        origin TEXT NOT NULL,
+        note TEXT NOT NULL,
+        declared_at TEXT NOT NULL
+    );
+    CREATE TABLE transcript_reconciliations (            -- machine-generated artifacts, never a transcript revision
+        id TEXT PRIMARY KEY,
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        comparison_sha256 TEXT NOT NULL,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX idx_reconciliations_revision ON transcript_reconciliations(revision_id, is_current);
+    CREATE TABLE claim_reviews (                         -- append-only decisions about single knowledge records
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        knowledge_id TEXT NOT NULL REFERENCES knowledge_records(id),
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        record_sha256 TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('claim_confirmed', 'claim_rejected', 'needs_correction', 'uncertain')),
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
     );
     """,
 }

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..learning import adjudication
+from ..learning import adjudication, provisional
 from ..orchestration.store import ProjectStore, now
 from ..util.hashing import fingerprint
 
@@ -83,7 +83,7 @@ def _conditions(ws, episode_id: str, summary: dict | None) -> list[dict]:
     found: list[dict] = []
     rev = store.one("SELECT id, revision, review_state FROM transcript_revisions WHERE episode_id=? AND "
                     "review_state<>'REVISED' ORDER BY revision DESC LIMIT 1", (episode_id,))
-    if rev is not None and rev["review_state"] != "HUMAN_VERIFIED":
+    if rev is not None and rev["review_state"] != "HUMAN_VERIFIED" and provisional.pathway(store) == provisional.STRICT:
         found.append({"class": "transcript_not_verified", "subject_kind": "transcript_revision",
                       "subject_id": f"r{rev['revision']}", "detail": {"state": rev["review_state"]}})
     for row in store.query("SELECT stage_key, status, detail_json, fingerprint, task_id, updated_at FROM "

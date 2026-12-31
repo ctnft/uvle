@@ -69,6 +69,7 @@ OPERATIONAL: tuple[tuple[str, str], ...] = (
                           "call_timeout_seconds", "max_calls_per_run", "max_attempts_per_task", "on_usage_limit",
                           "unattended_batch", "model", "max_frames_per_task", "task_frames")),
     ("learning", "require_human_verified_transcript"), ("learning", "require_critical_coverage"),
+    ("learning", "provisional_pathway"),
     ("batch", "sequential"),
     *(("security", k) for k in ("execute_extracted_commands", "treat_content_as_untrusted", "network_access")),
     ("domain", "trading_order_execution"),

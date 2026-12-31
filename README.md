@@ -100,7 +100,7 @@ V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; accep
 | `uvle session cancel\|extend\|recover -w <ws> SES-… … --yes` | Cancel; add budget or time as a new manifest revision; decide an invocation whose outcome is unknown (`--decision retry_task\|skip_task`) |
 | `uvle review list\|show -w <ws> …` · `uvle review decide -w <ws> ITEM DECISION --note N --yes` | Review queue (blocking and non-blocking items, append-only history). Decisions are yours; blocking items are cleared only by the real action |
 
-V0.4 / V0.4.1 local ingestion, global knowledge and Agent Skills (ADR-033–038; ADR-038 approved 2026-12-31;
+V0.4 / V0.4.1 local ingestion, global knowledge and Agent Skills (ADR-033–039; the provisional learning pathway of ADR-039 is a proposal and not active;
 none of these commands makes a model call). Step by step on Windows: [docs/QUICKSTART_WINDOWS.md](docs/QUICKSTART_WINDOWS.md).
 
 | Command | Purpose |
@@ -111,11 +111,13 @@ none of these commands makes a model call). Step by step on Windows: [docs/QUICK
 | `uvle collection changes -w <ws> COL` · `uvle collection apply-changes -w <ws> TOKEN… --yes` | Strictly read-only list of edited subtitles and the revision each would become; register exactly the contents you choose as RAW (ADR-038) |
 | `uvle collection caption-review -w <ws> COL [--entries …] [--asr off\|auto\|always]` · `caption-report` | Compare each cue with the visible captions of retained frames (Windows OCR, offline) and optionally local Whisper; cached and resumable; changes no transcript and no state (ADR-038) |
 | `uvle collection caption-candidates -w <ws> COL [--entries …]` | Separate, unverified candidate SRT files and diffs in the private reports folder; your files are never written |
+| `uvle collection reconcile -w <ws> COL [--entries …]` · `evidence-status` · `declare-origin … --yes` | Separate machine-reconciled transcripts with a reason and evidence per change (never a revision, never verified); machine and human state side by side; record how the subtitles were made (ADR-039) |
 | `uvle collection transcripts -w <ws> COL` · `uvle collection transcript-verify -w <ws> TOKEN… --note N --yes` | Revisions awaiting your verification; verify exactly the revisions you reviewed (`SRC-…@rev:sha`) |
 | `uvle collection transcript-review -w <ws> COL [--order priority\|position]` · `uvle collection review-sheets -w <ws> COL [--entries …]` | Collection transcript statistics, deterministic findings and a review priority queue; static local HTML review sheets (video, cues, findings). Verifies nothing |
 | `uvle transcript assess -w <ws> -e EP` · `uvle transcript cue-review -w <ws> -e EP --cues 3-7 --decision checked_ok\|needs_correction\|uncertain\|cleared [--note N] --yes` | Findings for one revision; your cue-level decisions, bound to the exact cue content (never transferred to an edited revision; never a verification) |
 | `uvle collection verify-manifest -w <ws> COL [--entries …]` · `uvle collection transcript-verify -w <ws> --manifest F --note N --yes` | Bulk verification of exactly the revisions you kept in the manifest (full sha256 checked) |
 | `uvle knowledge build -w <ws> [--collection COL]` · `search` · `relations` · `index-status` | Incremental cross-episode index (SQLite, FTS5 when available); roles authoritative / clarification-only / excluded |
+| `uvle knowledge claims -w <ws> COL [--entries …]` · `claim-decide KNW-… DECISION --note N --yes` | Claim-level review: each record with its video times, frames, captions, open differences and limits. A decision covers one record and verifies no transcript (ADR-039) |
 | `uvle knowledge relation-decide -w <ws> REL confirm\|reject --note N --yes` · `uvle knowledge relate … --yes` | Your decisions on relationship candidates (never merged or resolved automatically) |
 | `uvle skill compile -w <ws> COL [--spec f.json]` · `list` · `inspect` · `validate` | Deterministic Skill packages from authoritative knowledge; immutable versions; structural gates |
 | `uvle skill review\|release\|withdraw -w <ws> NAME --version N --note N --yes` | Your status decisions (never automatic) |

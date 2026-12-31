@@ -37,7 +37,7 @@ from ..util.hashing import fingerprint, sha256_file
 from ..util.redact import redact
 from ..visual.reinspect import Reinspector, RequestError
 from ..workspace import Workspace
-from . import comprehension, coverage, prompts
+from . import comprehension, coverage, prompts, provisional
 from .records import (ANSWERS_PROMPT_VERSION, ANSWERS_SCHEMA, KNOWLEDGE_SCHEMA_VERSION, SYNTHESIS_PROMPT_VERSION,
                       SYNTHESIS_SCHEMA, VISUAL_PROMPT_VERSION, VISUAL_SCHEMA)
 from .validate import evidence_index, validate_synthesis, validate_visual
@@ -125,6 +125,7 @@ class LearningEngine:
         self.ws, self.store, self.episode_id, self.log = ws, ws.store, episode_id, log
         self.short = episode_id[4:]
         self.cfg = ws.config
+        self.pathway = provisional.pathway(self.store)
         self._proposed_plans: set[str] = set()
         self._memo_token: tuple | None = None
         self._memo_values: dict[str, tuple] = {}
@@ -234,6 +235,8 @@ class LearningEngine:
         mt = self.manifest.get("transcript", {})
         if mt.get("revision") != rev.revision or mt.get("revision_sha256") != rev.sha256:
             return False, "the evidence manifest was built from another transcript revision: run `uvle preprocess`"
+        if self.pathway == provisional.PROVISIONAL:
+            return provisional.ready(self.ws, rev)
         if self.cfg.get("learning", "require_human_verified_transcript") and rev.review_state != "HUMAN_VERIFIED":
             return False, (f"transcript revision {rev.revision} is {rev.review_state}; transcript-dependent passes "
                            f"need HUMAN_VERIFIED (`uvle transcript verify ... --revision {rev.revision} --yes` after "
@@ -649,6 +652,8 @@ class LearningEngine:
     def _segment_inputs(self, seg: dict) -> tuple[list[dict], list[dict], list[dict]]:
         wanted = set(seg["cue_ids"])
         cues = [c for c in self.manifest["cues"] if c["id"] in wanted]
+        if self.pathway == provisional.PROVISIONAL:
+            cues = provisional.cue_view(self.ws, self.revision, cues)
         observations = self.accepted_observations()
         frame_ids = sorted(seg["frame_ids"], key=lambda i: self.frames[i]["ms"])
         limit = self.cfg.get("learning", "synthesis_reference_frames")
@@ -672,10 +677,22 @@ class LearningEngine:
     def _synthesis_fp(self, seg: dict) -> tuple[str, dict]:
         cues, obs, files = self._segment_inputs(seg)
         rev = self.revision
-        fp = fingerprint({"prompt": SYNTHESIS_PROMPT_VERSION, "schema": fingerprint(SYNTHESIS_SCHEMA),
+        prov = self.pathway == provisional.PROVISIONAL
+        fp = fingerprint({"prompt": self._synthesis_prompt()[1], "schema": fingerprint(SYNTHESIS_SCHEMA),
                           "revision": [rev.id, rev.sha256], "cues": [(c["id"], c["text"]) for c in cues],
+                          **({"cue_evidence": [{k: c.get(k) for k in provisional.PACKAGE_CUE_KEYS} for c in cues]}
+                             if prov else {}),
                           "observations": obs, "files": [(f["id"], f["_sha"]) for f in files], "domain": self.domain})
         return fp, {"segment": seg["seq"]}
+
+    def _synthesis_prompt(self) -> tuple[str, str]:
+        if self.pathway == provisional.PROVISIONAL:
+            return provisional.SYNTHESIS, provisional.PROVISIONAL_PROMPT_VERSION
+        return prompts.SYNTHESIS, SYNTHESIS_PROMPT_VERSION
+
+    def _validate_synthesis(self, output: dict, index: dict) -> dict:
+        validation = validate_synthesis(output, index, self.short)
+        return provisional.annotate(output, validation, index) if self.pathway == provisional.PROVISIONAL else validation
 
     def synthesis_package(self, st: Stage) -> tuple[str, Path, str, dict]:
         seg = next(s for s in self.manifest["segments"] if s["seq"] == st.payload["segment"])
@@ -685,13 +702,16 @@ class LearningEngine:
                    "segment": {"id": seg["id"], "seq": seg["seq"], "start_s": seg["start_ms"] / 1000,
                                "end_s": seg["end_ms"] / 1000},
                    "transcript": {"revision": rev.revision, "review_state": rev.review_state,
-                                  "note": "Human-verified by the user. Never corrected, paraphrased or translated by "
-                                          "UVLE or by you."},
+                                  "note": "Machine-generated and reconciled with on-screen captions. NOT human-verified."
+                                  if self.pathway == provisional.PROVISIONAL else
+                                  "Human-verified by the user. Never corrected, paraphrased or translated by "
+                                  "UVLE or by you."},
                    "cues": [{"id": c["id"], "start_s": c["start_ms"] / 1000, "end_s": c["end_ms"] / 1000,
-                             "text": c["text"]} for c in cues],
+                             "text": c["text"], **{k: c[k] for k in provisional.PACKAGE_CUE_KEYS if k in c}}
+                            for c in cues],
                    "visual_observations": obs,
                    "frames_without_observation": [f for f in seg["frame_ids"] if f not in {o["frame_id"] for o in obs}]}
-        task_id, task_dir, prompt = self._write_task(st.key, st.fingerprint, package, files, prompts.SYNTHESIS,
+        task_id, task_dir, prompt = self._write_task(st.key, st.fingerprint, package, files, self._synthesis_prompt()[0],
                                                      f"The segment_id to report is {seg['id']}.")
         frames = []
         for fid in seg["frame_ids"]:
@@ -704,6 +724,7 @@ class LearningEngine:
     # -- calls ------------------------------------------------------------------------------------------
     def _call(self, runner: ClaudeCodeRunner, run_id: int, key: str, task_id: str, task_dir: Path, prompt: str,
               schema: dict, kind: str, fp: str, prompt_version: str, depends: bool) -> tuple[CallResult, str]:
+        provisional.require_active(self.store, self.cfg)
         stamp = now()
         with self.store.transaction():
             if self.store.one("SELECT 1 FROM ai_tasks WHERE id=?", (task_id,)) is None:
@@ -835,13 +856,13 @@ class LearningEngine:
     def run_synthesis(self, st: Stage, runner: ClaudeCodeRunner, run_id: int) -> str:
         task_id, task_dir, prompt, index = self.synthesis_package(st)
         call, status = self._call(runner, run_id, st.key, task_id, task_dir, prompt, SYNTHESIS_SCHEMA,
-                                  "learn_synthesis", st.fingerprint, SYNTHESIS_PROMPT_VERSION, True)
+                                  "learn_synthesis", st.fingerprint, self._synthesis_prompt()[1], True)
         if status != "complete":
             self._set_stage(st.key, "synthesis", status, st.fingerprint, True,
                             detail={"outcome": call.outcome, "error": call.message[:300]})
             return status
         (task_dir / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), "utf-8")
-        validation = validate_synthesis(call.structured, index, self.short)
+        validation = self._validate_synthesis(call.structured, index)
         (task_dir / "validation.json").write_text(json.dumps(validation, ensure_ascii=False, indent=1), "utf-8")
         self._set_stage(st.key, "synthesis", "complete", st.fingerprint, True,
                         result_path=self.ws.relative(task_dir / "result.json"),
@@ -881,7 +902,9 @@ class LearningEngine:
                                        "operational_testability": rec["assessment"]["operational_testability"],
                                        "practical_validation": "not_validated"},
                         "version": {"record_version": 1, "stage_key": key, "task_id": task_id,
-                                    "prompt": SYNTHESIS_PROMPT_VERSION}}
+                                    "prompt": self._synthesis_prompt()[1]}}
+                if self.pathway == provisional.PROVISIONAL:
+                    full |= {"pathway": provisional.PROVISIONAL, "support": v["support"]}
                 previous = self.store.one("SELECT validation_status FROM knowledge_records WHERE id=?", (kid,))
                 self.store.conn.execute(
                     "INSERT INTO knowledge_records(id, episode_id, kind, domain, claim_class, statement, "
@@ -938,7 +961,7 @@ class LearningEngine:
             task_dir = self.ws.resolve(row["result_path"]).parent
             output = json.loads((task_dir / "result.json").read_text(encoding="utf-8"))
             index = json.loads((task_dir / "index.json").read_text(encoding="utf-8"))
-            validation = validate_synthesis(output, index, self.short)
+            validation = self._validate_synthesis(output, index)
             text = json.dumps(validation, ensure_ascii=False, indent=1)
             target = task_dir / "validation.json"
             if target.is_file() and target.read_text(encoding="utf-8") != text:   # keep the audit trail
@@ -1259,6 +1282,7 @@ class LearningEngine:
     # -- orchestration ---------------------------------------------------------------------------------------
     def run(self, runner: ClaudeCodeRunner, run_id: int, *, only: str | None = None) -> dict:
         summary: dict[str, Any] = {"ran": [], "reused": [], "status": "complete", "messages": []}
+        provisional.require_active(self.store, self.cfg)
 
         def execute(st: Stage) -> bool:
             if st.status == "complete":

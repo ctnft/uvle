@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..kb import index as kb
+from ..learning import provisional
 from ..orchestration.store import now
 from ..util.hashing import canonical_json, fingerprint, sha256_bytes
 
@@ -338,6 +339,8 @@ def build_skill(ws, collection_ref: str, skill: dict, *, spec_sha: str) -> dict[
     from ..collection import manifest as cm
     from . import gates
     store = ws.store
+    if provisional.pathway(store) == provisional.PROVISIONAL:
+        raise SkillError("a provisional workspace compiles no Skill: its knowledge is not authoritative (ADR-039)")
     col = cm.get(store, collection_ref)
     c = _compose(ws, col, skill, spec_sha)
     files, module_deps, knowledge_map, coverage = c["files"], c["module_deps"], c["knowledge_map"], c["coverage"]
