@@ -85,6 +85,13 @@ def episode_binding(store: ProjectStore, ep: dict) -> dict:
             "transcript_state_at_planning": rev["review_state"] if rev else None}
 
 
+def reconciliations(store: ProjectStore, episode_ids: list[str]) -> dict[str, str | None]:
+    """The exact machine-reconciled transcript each provisional episode would be learned from."""
+    from ..library.reconcile import current
+    from ..transcript.revisions import current_revision
+    return {ep: (current(store, current_revision(store, ep)) or {}).get("id") for ep in episode_ids}
+
+
 def canonical(data: dict) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
@@ -113,6 +120,11 @@ def build_manifest(ws, collection_ref: str, *, entries: list[str] | None, budget
             raise SessionError(f"entry {e['id']} requests depth {level} ({depth.LEVELS[level].name}): "
                                f"{'no AI work at this level' if level == 0 else 'not available in V0.3.2'}; "
                                f"leave it out of the session or change its depth")
+    if way == provisional.PROVISIONAL:
+        missing = [ep for ep, rid in reconciliations(store, [e["episode_id"] for e in chosen]).items() if rid is None]
+        if missing:
+            raise SessionError(f"no current reconciliation for {', '.join(missing)}: run `uvle collection reconcile` "
+                               "(no AI) first")
     bad = [o for o in operations if o not in OPERATIONS]
     if bad or not operations:
         raise SessionError(f"operations must be a non-empty subset of {', '.join(OPERATIONS)}")
@@ -153,7 +165,8 @@ def build_manifest(ws, collection_ref: str, *, entries: list[str] | None, budget
         "policies": policy_versions(),
         # Only a provisional session carries the field: strict manifests keep their form, and neither can stand in
         # for the other.
-        **({"learning_pathway": way, "provisional_prompt": provisional.PROVISIONAL_PROMPT_VERSION}
+        **({"learning_pathway": way, "provisional_prompt": provisional.PROVISIONAL_PROMPT_VERSION,
+            "reconciliations": reconciliations(store, [e["episode_id"] for e in chosen])}
            if way == provisional.PROVISIONAL else {}),
         "operations": sorted(set(operations), key=OPERATIONS.index),
         "budgets": b,
@@ -273,6 +286,9 @@ def scope_problems(ws, sess: dict) -> list[str]:
     elif way == provisional.PROVISIONAL and (not provisional.activated(ws.config) or m.get("provisional_prompt") !=
                                              provisional.PROVISIONAL_PROMPT_VERSION):
         out.append("the provisional pathway is not activated, or its prompt changed")
+    elif way == provisional.PROVISIONAL and m.get("reconciliations") != reconciliations(
+            store, [b["episode_id"] for b in m["episodes"]]):
+        out.append("a machine-reconciled transcript differs from the approved one")
     current = {e["id"]: e for e in cm.entries(store, m["collection"]["id"], include_removed=True)}
     for b in m["episodes"]:
         e = current.get(b["entry_id"])

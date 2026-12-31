@@ -225,12 +225,12 @@ def cmd_session(args, config, root) -> int:
             refusals = scheduler.preflight_checks(ws, s)
             if refusals:                        # refuse before even asking Claude Code for its login status
                 raise SessionError("; ".join(refusals))
-            probe = _runner(ws, 1)
+            probe = _runner(ws, 1, in_session=True)
             auth = probe.preflight()
             resolved = probe.executable
 
             def make_runner(cap: int):
-                r = _runner(ws, max(cap, 0))
+                r = _runner(ws, max(cap, 0), in_session=True)
                 r.executable = resolved
                 return r
 

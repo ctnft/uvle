@@ -198,8 +198,9 @@ SPEC: dict[str, dict[str, Field]] = {
                                             "model can check visual claims.", minimum=0, maximum=24),
         "require_human_verified_transcript": Field(bool, True, "Transcript-dependent learning passes run only on a "
                                                    "HUMAN_VERIFIED transcript revision.", locked=True),
-        "provisional_pathway": Field(bool, False, "Provisional multimodal learning in separate, marked workspaces "
-                                     "(ADR-039). Implemented but not activated.", locked=True),
+        "provisional_pathway": Field(bool, True, "Provisional multimodal learning, only in separate, marked workspaces "
+                                     "and approved sessions; never authoritative (ADR-039, activated by the owner "
+                                     "2026-12-31).", locked=True),
         "require_critical_coverage": Field(bool, True, "An episode is never marked learned while CRITICAL "
                                            "evidence is uninspected.", locked=True),
         "verify_file_access": Field(bool, True, "Read Claude Code's tool-use events (stream-json) to verify which "

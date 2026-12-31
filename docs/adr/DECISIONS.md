@@ -860,7 +860,7 @@ that can be compared with the transcript.
 comparing one midpoint frame per cue (captions and cues have different boundaries); the FFmpeg `whisper` filter (needs a
 model download, and showed no measured advantage); AI calls for OCR (cost).
 
-## ADR-039: Evidence provenance, transcript reconciliation and a provisional multimodal pathway (2026-12-31; parts A to C implemented, part D PROPOSED and not active)
+## ADR-039: Evidence provenance, transcript reconciliation and a provisional multimodal pathway (2026-12-31; part D approved and activated by the owner 2026-12-31)
 
 **Context.** The owner clarified that every supplied subtitle file was generated with Whisper. The author of the
 videos publishes no transcript; the videos carry burned-in captions. The subtitles are therefore a derived machine
@@ -893,26 +893,30 @@ record is shown with its video times, frames, transcript, caption and ASR text, 
 role. Decisions are append-only and bound to the record's digest. A decision covers one record. It does not verify a
 transcript and does not change the record's role.
 
-**D. Provisional learning pathway: implemented, tested, NOT ACTIVE.** `learning/provisional.py`.
+**D. Provisional learning pathway** (`learning/provisional.py`), activated by the owner on 2026-12-31.
 - It exists only in an isolated copy marked at creation (`workspace clone --provisional`); the mark is permanent.
-- The locked field `learning.provisional_pathway` is `false`. While it is, the runner, the learning engine and session
-  creation refuse every model call in such a workspace. The strict pathway never reads the reconciled text.
+- The locked field `learning.provisional_pathway` is the switch. It was `false` until the approval; were it `false`,
+  the runner, the learning engine and session creation would refuse every model call in such a workspace. The strict
+  pathway never reads the reconciled text, whatever the value.
+- Activation authorises no model call. In a provisional workspace calls run only inside an approved session with its
+  own budget and `--yes`; `learn run`, `pilot`, self-tests and experiments are refused there. The approved
+  EP90 pilot budget belongs to the strict pathway.
 - Its synthesis prompt (`learn-synthesis-provisional-v1`) says that the transcript is machine-generated, passes the
   captions and undecided readings along, and forbids choosing between them.
 - On top of the unchanged validator, a record that rests on an undecided difference, or a narrated number that no
   caption confirms, is lowered to `flagged`.
 - Records carry `pathway: provisional` and their support labels for good, even if the transcript is verified later.
   They are never `authoritative`, a provisional workspace compiles no Skill, and it can never be promoted.
-- Sessions name the pathway in their manifest. A strict approval cannot be used for provisional work or the reverse.
+- Sessions name the pathway and the exact reconciliation of each episode in their manifest. A strict approval cannot be used for provisional work or the reverse.
 
-**Conflicts with existing policy that activation would need the owner to resolve**
+**Policy changes made with the activation (approved by the owner 2026-12-31)**
 
-| Existing rule | Conflict | Exact proposed change |
+| Existing rule | Conflict | Change |
 |---|---|---|
-| CLAUDE.md rule 18; `learning.require_human_verified_transcript` (locked) | "Transcript-dependent learning passes run only on a HUMAN_VERIFIED revision" | Add: "Exception (ADR-039): in a workspace marked provisional, inside an approved provisional session, they may run on a machine-reconciled transcript. The results are never authoritative." The field stays locked and true |
-| `learning.provisional_pathway` (locked, false); CLAUDE.md rule 10 | Locked fields are invariants | The owner's approval changes the locked value to `true` in one reviewed commit |
+| CLAUDE.md rule 18; `learning.require_human_verified_transcript` (locked) | "Transcript-dependent learning passes run only on a HUMAN_VERIFIED revision" | Added to rule 18: "Exception (ADR-039): in a workspace marked provisional, inside an approved provisional session, they may run on a machine-reconciled transcript. The results are never authoritative." The field stays locked and true |
+| `learning.provisional_pathway` (locked); CLAUDE.md rule 10 | Locked fields are invariants | The locked value changed from `false` to `true` with this approval; the field stays locked |
 | ADR-015 (transcript-dependent learning needs verification) | Same as the first row | ADR-015 stays in force for the strict pathway; ADR-039 is named as its only exception |
-| docs/ACCEPTANCE_CRITERIA.md L-2 | Passes refuse a transcript that is not HUMAN_VERIFIED | Limit L-2 to the strict pathway; add a criterion for the isolation of provisional results |
+| docs/ACCEPTANCE_CRITERIA.md L-2 | Passes refuse a transcript that is not HUMAN_VERIFIED | L-2 is limited to the strict pathway; L-2a covers the isolation of provisional results |
 | ADR-026, CLAUDE.md rule 12 | Existing approvals cover strict work only | No change: a provisional session needs its own manifest, budget and approval |
 | ADR-032, ADR-034, ADR-035, ADR-036 | Eligibility, index, Skills and promotion assume verified transcripts | No change: provisional results stay outside all four |
 

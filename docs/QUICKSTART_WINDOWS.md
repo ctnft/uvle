@@ -87,6 +87,20 @@ python -m uvle session run -w my-course SES-xxxxxxxxxxxx --dry-run
 python -m uvle session run -w my-course SES-xxxxxxxxxxxx --yes
 ```
 
+### Learning before a transcript is verified (provisional, ADR-039)
+
+Work in a marked copy. Its results help you to see what an episode contains and what needs review. They are never
+authoritative, compile no Skill and cannot be promoted. For those, use the strict steps above.
+
+```powershell
+python -m uvle collection caption-review -w my-course my-course --asr off
+python -m uvle collection reconcile -w my-course my-course              # machine-reconciled transcripts (no AI)
+python -m uvle workspace clone my-course my-course-prov --provisional   # permanent mark
+python -m uvle session create -w my-course-prov my-course --entries 3 --calls 13 --retries 0
+# then status, approve, --dry-run and run as above, with -w my-course-prov
+python -m uvle knowledge claims -w my-course-prov my-course             # review the claims
+```
+
 ## 4. Resume after a usage limit
 
 A usage limit pauses the session (exit code 3). Budgets are never reset or increased automatically.

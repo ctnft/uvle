@@ -59,9 +59,10 @@ def cmd_workspace(args, config, root) -> int:
         from .learning.experiment import clone_workspace
         ws = clone_workspace(args.source, args.name, config, root)
         if args.provisional:
-            from .learning.provisional import NOT_ACTIVE, mark_workspace
+            from .learning.provisional import mark_workspace
             mark_workspace(ws)
-            print(f"marked as a provisional workspace; {NOT_ACTIVE}")
+            print("marked as a provisional workspace (permanent): results are never authoritative, compile no Skill and "
+                  "are never promoted. Model calls still need an approved session")
         print(f"created isolated copy {ws.name} of {args.source} at {ws.root}")
         ws.close()
         return 0
@@ -308,11 +309,11 @@ def cmd_cache(args, config, root) -> int:
 
 
 # -- AI pilot ----------------------------------------------------------------------------------
-def _runner(ws: Workspace, max_calls: int) -> ClaudeCodeRunner:
+def _runner(ws: Workspace, max_calls: int, *, in_session: bool = False) -> ClaudeCodeRunner:
     c = ws.config
     from .learning.provisional import PathwayError, require_active
     try:
-        require_active(ws.store, c)
+        require_active(ws.store, c, in_session=in_session)
     except PathwayError as exc:
         raise AIPolicyError(str(exc)) from exc
     budget = min(max_calls, c.get("ai", "max_calls_per_run"))

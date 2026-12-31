@@ -50,7 +50,8 @@ passed; unattended batch is still disabled and awaits separate approval.
 | T-4 | A new revision invalidates alignment, marks transcript-dependent learning stages `stale`, knowledge `needs_revalidation` and findings `stale`; visual learning stages and frames are kept | Auto + Episode 91 |
 | T-5 | A text-only correction reuses all visual evidence (no frame re-extracted or removed) | Auto + Episode 91 |
 | L-1 | Learning stages are persisted with fingerprints; completed stages are reused; interruption (usage limit) resumes from the checkpoint | Auto (fake Claude) |
-| L-2 | Transcript-dependent passes refuse to run on a transcript that is not HUMAN_VERIFIED (locked) | Auto |
+| L-2 | Strict pathway: transcript-dependent passes refuse to run on a transcript that is not HUMAN_VERIFIED (locked) | Auto |
+| L-2a | Provisional pathway (ADR-039): only in a marked isolated copy, on a current machine-reconciled transcript bound by the approved session; results are marked for good, never authoritative, compile no Skill, are never promoted, and never change a verification state | Auto |
 | L-3 | Knowledge records keep ID, domain, episode, video hash, transcript revision, evidence IDs, time ranges, class, explanation, uncertainty, status, dependencies, version and five separate dimensions | Auto |
 | L-4 | Deterministic validation rejects unknown IDs, non-verbatim quotes, ungrounded narrated/visible numbers, invented range bounds, geometry estimates as source claims and transcription errors filed as contradictions; seeded fabrications in the test set: 100% rejected | Auto |
 | C-1 | Frames are classified CRITICAL/SUPPORTING/CONTEXTUAL/REDUNDANT; an episode is never complete with uninspected CRITICAL frames; described-but-unopened frames do not count; follow-ups target gaps | Auto |

@@ -100,7 +100,7 @@ V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; accep
 | `uvle session cancel\|extend\|recover -w <ws> SES-… … --yes` | Cancel; add budget or time as a new manifest revision; decide an invocation whose outcome is unknown (`--decision retry_task\|skip_task`) |
 | `uvle review list\|show -w <ws> …` · `uvle review decide -w <ws> ITEM DECISION --note N --yes` | Review queue (blocking and non-blocking items, append-only history). Decisions are yours; blocking items are cleared only by the real action |
 
-V0.4 / V0.4.1 local ingestion, global knowledge and Agent Skills (ADR-033–039; the provisional learning pathway of ADR-039 is a proposal and not active;
+V0.4 / V0.4.1 local ingestion, global knowledge and Agent Skills (ADR-033–039; the provisional pathway of ADR-039 is active since 2026-12-31, only in marked copies;
 none of these commands makes a model call). Step by step on Windows: [docs/QUICKSTART_WINDOWS.md](docs/QUICKSTART_WINDOWS.md).
 
 | Command | Purpose |

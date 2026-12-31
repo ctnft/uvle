@@ -724,7 +724,7 @@ class LearningEngine:
     # -- calls ------------------------------------------------------------------------------------------
     def _call(self, runner: ClaudeCodeRunner, run_id: int, key: str, task_id: str, task_dir: Path, prompt: str,
               schema: dict, kind: str, fp: str, prompt_version: str, depends: bool) -> tuple[CallResult, str]:
-        provisional.require_active(self.store, self.cfg)
+        provisional.require_active(self.store, self.cfg, in_session=getattr(runner, "session", None) is not None)
         stamp = now()
         with self.store.transaction():
             if self.store.one("SELECT 1 FROM ai_tasks WHERE id=?", (task_id,)) is None:
@@ -1282,7 +1282,7 @@ class LearningEngine:
     # -- orchestration ---------------------------------------------------------------------------------------
     def run(self, runner: ClaudeCodeRunner, run_id: int, *, only: str | None = None) -> dict:
         summary: dict[str, Any] = {"ran": [], "reused": [], "status": "complete", "messages": []}
-        provisional.require_active(self.store, self.cfg)
+        provisional.require_active(self.store, self.cfg, in_session=getattr(runner, "session", None) is not None)
 
         def execute(st: Stage) -> bool:
             if st.status == "complete":

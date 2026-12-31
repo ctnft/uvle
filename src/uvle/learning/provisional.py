@@ -1,10 +1,10 @@
-"""The provisional multimodal learning pathway (ADR-039). **Implemented and tested, not activated.**
+"""The provisional multimodal learning pathway (ADR-039), activated by the owner on 2026-12-31.
 
-``strict``       the only active pathway: transcript-dependent passes need a HUMAN_VERIFIED revision (ADR-015).
+``strict``       the default and the only source of authoritative knowledge: transcript-dependent passes need a HUMAN_VERIFIED revision (ADR-015).
 ``provisional``  learns from a machine-reconciled transcript with its captions, audio evidence and open differences.
-                 It exists only inside an isolated workspace copy that was marked when it was made, and it makes no
-                 model call while the locked field ``learning.provisional_pathway`` is false. Only the owner's approval
-                 of ADR-039 changes that field.
+                 It exists only inside an isolated workspace copy that was marked when it was made. The locked field
+                 ``learning.provisional_pathway`` is the switch: were it false, no model call would be possible there.
+                 Every call still needs its own approved session.
 
 Provisional records are marked for good: they are never authoritative in the global index, a provisional workspace
 compiles no Skill and is never promoted into the workspace it was copied from.
@@ -20,8 +20,7 @@ from . import prompts
 
 STRICT, PROVISIONAL = "strict", "provisional"
 PROVISIONAL_PROMPT_VERSION = "learn-synthesis-provisional-v1"
-NOT_ACTIVE = ("the provisional learning pathway is not activated: ADR-039 waits for the owner's approval "
-              "(learning.provisional_pathway is locked to false). The strict pathway is unchanged")
+NOT_ACTIVE = "the provisional learning pathway is switched off (learning.provisional_pathway, ADR-039)"
 CONFLICT = ("numerical_discrepancy", "semantic_discrepancy", "orthographic_correction", "technical_terminology",
             "unresolved_conflict")
 
@@ -51,10 +50,15 @@ def activated(cfg) -> bool:
     return cfg.get("learning", "provisional_pathway") is True
 
 
-def require_active(store, cfg) -> None:
-    """The last check before any model call: nothing runs in a provisional workspace without activation."""
-    if pathway(store) == PROVISIONAL and not activated(cfg):
+def require_active(store, cfg, *, in_session: bool) -> None:
+    """The last check before any model call in a provisional workspace: switched on, and inside a session."""
+    if pathway(store) != PROVISIONAL:
+        return
+    if not activated(cfg):
         raise PathwayError(NOT_ACTIVE)
+    if not in_session:
+        raise PathwayError("a provisional workspace makes model calls only inside an approved session "
+                           "(`uvle session create`, `approve`, `run`; ADR-039)")
 
 
 def mark_workspace(ws) -> None:
@@ -64,6 +68,11 @@ def mark_workspace(ws) -> None:
         raise PathwayError("only an isolated copy can use the provisional pathway (`workspace clone --provisional`)")
     with ws.store.transaction():
         ws.store.conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('learning_pathway', ?)", (PROVISIONAL,))
+    # The copy inherits open "transcript not verified" items; they block strict work only.
+    from ..collection import review
+    for row in ws.store.query("SELECT DISTINCT episode_id FROM review_items WHERE class='transcript_not_verified' AND "
+                              "state='open'"):
+        review.sync(ws, row["episode_id"])
 
 
 # -- evidence handed to the model ----------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""Provenance, reconciliation, claim review and the inactive provisional pathway (ADR-039). FakeLearner only."""
+"""Provenance, reconciliation, claim review and the provisional pathway (ADR-039). FakeLearner only."""
 from __future__ import annotations
 
 import json
@@ -10,8 +10,8 @@ from tests.support import needs_ffmpeg
 from tests.test_learning import CUES, FakeLearner, _LessonCase
 from tests.test_v04_caption_review import ScriptedOcr
 
-from uvle.ai.runner import AIPolicyError
-from uvle.collection import manifest as cm
+from uvle.ai.runner import AIPolicyError, ClaudeCodeRunner
+from uvle.collection import manifest as cm, review
 from uvle.commands import _runner
 from uvle.core import provenance as pv
 from uvle.kb import index as kb
@@ -20,7 +20,7 @@ from uvle.learning.engine import LearningEngine
 from uvle.learning.experiment import clone_workspace
 from uvle.library import caption_review as cr, claims, promote, reconcile as rc
 from uvle.library.transcript_review import ReviewError
-from uvle.session import model
+from uvle.session import model, scheduler
 from uvle.skills import compiler
 from uvle.transcript import revisions as rv
 from uvle.transcript.textnorm import tokenize
@@ -108,18 +108,30 @@ class PathwayTests(_LessonCase):
         self._open.append(copy)
         pr.mark_workspace(copy)
         self.fake = FakeLearner()
-        if active:                                               # simulates an approved ADR-039, in this test only
-            p = mock.patch.object(pr, "activated", return_value=True)
+        if not active:                                           # the switch still stops everything
+            p = mock.patch.object(pr, "activated", return_value=False)
             p.start()
             self.addCleanup(p.stop)
         return copy
 
     def learn(self, ws):
-        from uvle.ai.runner import ClaudeCodeRunner
-        r = ClaudeCodeRunner(ws.store, "claude", 60, "", 25, env={"PATH": "x"}, run_fn=self.fake)
-        r.executable = "claude"
-        eng = LearningEngine(ws, self.episode, domain="test-domain")
-        return eng.run(r, ws.store.start_run("learn", "fp", "0"))
+        sid = model.create(ws, model.build_manifest(ws, "course", entries=None, budgets={"calls": 20}, operations=list(
+            model.OPERATIONS), expires_in_hours=1))
+        with self.assertRaises(model.SessionError):                          # planned is not approved
+            scheduler.execute(ws, sid, confirmed=True, resume=False, make_runner=self.make(ws))
+        self.assertEqual(self.fake.calls, [])
+        model.approve(ws, sid, confirmed=True)
+        return scheduler.execute(ws, sid, confirmed=True, resume=False, make_runner=self.make(ws))
+
+    def make(self, ws):
+        def runner(cap):
+            r = ClaudeCodeRunner(ws.store, "claude", 60, "", cap, env={"PATH": "x"}, run_fn=self.fake)
+            r.executable = "claude"
+            return r
+        return runner
+
+    def run_directly(self, ws):
+        return LearningEngine(ws, self.episode).run(self.make(ws)(25), ws.store.start_run("learn", "fp", "0"))
 
     # -- reconciliation artifacts ------------------------------------------------------------------------------
     def test_the_artifact_is_separate_traceable_and_reused(self):
@@ -166,13 +178,12 @@ class PathwayTests(_LessonCase):
         self.assertEqual(rc.transcript_origin(self.ws.store, self.episode), "whisper_generated_srt")
         self.assertEqual(self.rev().review_state, "RAW")
 
-    # -- the pathway is inactive ---------------------------------------------------------------------------------
+    # -- the switch and the isolation ---------------------------------------------------------------------------------
     def test_no_model_call_is_possible_without_activation(self):
         ws = self.provisional(active=False)
-        with self.assertRaises(AIPolicyError):
-            self.learn(ws)
-        with self.assertRaises(AIPolicyError):
-            _runner(ws, 5)
+        for attempt in (lambda: self.run_directly(ws), lambda: _runner(ws, 5), lambda: _runner(ws, 5, in_session=True)):
+            with self.assertRaises(AIPolicyError):
+                attempt()
         with self.assertRaises(model.SessionError):
             model.build_manifest(ws, "course", entries=None, budgets={"calls": 5}, operations=["visual"],
                                  expires_in_hours=1)
@@ -181,8 +192,9 @@ class PathwayTests(_LessonCase):
     def test_activation_is_a_locked_field(self):
         from uvle.config.schema import SPEC, validate
         self.assertTrue(SPEC["learning"]["provisional_pathway"].locked)
-        self.assertTrue(validate({"learning": {"provisional_pathway": True}}))
-        self.assertFalse(pr.activated(self.cfg))
+        self.assertTrue(validate({"learning": {"provisional_pathway": False}}))
+        self.assertTrue(pr.activated(self.cfg))                             # approved by the owner 2026-12-31
+        self.assertTrue(self.cfg.get("learning", "require_human_verified_transcript"))
 
     def test_only_an_isolated_copy_can_be_marked(self):
         with self.assertRaises(pr.PathwayError):
@@ -190,16 +202,15 @@ class PathwayTests(_LessonCase):
 
     def test_the_strict_pathway_ignores_machine_reconciliation(self):
         rc.reconcile_collection(self.ws, "course")
-        with mock.patch.object(pr, "activated", return_value=True):          # activation never relaxes strict work
-            ready, why = self.engine().transcript_ready()
+        ready, why = self.engine().transcript_ready()                        # activation never relaxes strict work
         self.assertFalse(ready)
         self.assertIn("HUMAN_VERIFIED", why)
 
-    # -- the pathway once activated (simulated) ---------------------------------------------------------------------
+    # -- the active pathway ---------------------------------------------------------------------
     def test_provisional_learning_is_marked_and_never_authoritative(self):
         ws = self.provisional()
         out = self.learn(ws)
-        self.assertEqual(out["status"], "complete", out)
+        self.assertEqual(out["state"], "COMPLETED", out)
         call = next(c for c in self.fake.calls if "open_differences" in c["prompt"] and "synthesis" in Path(c["cwd"]).name)
         self.assertIn("MACHINE-GENERATED transcript", call["prompt"])
         self.assertNotIn("HUMAN_VERIFIED", call["prompt"])
@@ -232,9 +243,30 @@ class PathwayTests(_LessonCase):
         sess = lambda man: {"manifest": man | {"workspace": ws.name}}        # noqa: E731
         self.assertEqual(model.scope_problems(ws, sess(m)), [])
         self.assertTrue(any("strict pathway" in p for p in model.scope_problems(ws, sess(strict))))
+        changed = m | {"reconciliations": {self.episode: "RCN-other"}}
+        self.assertTrue(any("machine-reconciled" in p for p in model.scope_problems(ws, sess(changed))))
         ws.store.conn.execute("UPDATE transcript_reconciliations SET is_current=0")
+        with self.assertRaises(model.SessionError):
+            model.build_manifest(ws, "course", entries=None, budgets={"calls": 5}, operations=["visual"],
+                                 expires_in_hours=1)
         ready, why = LearningEngine(ws, self.episode).transcript_ready()
         self.assertEqual((ready, "reconcile" in why), (False, True))
+
+    def test_a_provisional_session_needs_approval_and_runs_to_the_end(self):
+        review.sync(self.ws, self.episode)                      # the copy inherits the open "not verified" item
+        self.assertEqual([b["class"] for b in review.blocking(self.ws.store, self.episode)], ["transcript_not_verified"])
+        ws = self.provisional()
+        self.assertEqual(review.blocking(ws.store, self.episode), [])
+        for attempt in (lambda: self.run_directly(ws), lambda: _runner(ws, 5)):      # `learn run`, `pilot`, self-tests
+            with self.assertRaises(AIPolicyError):
+                attempt()
+        self.assertEqual(self.fake.calls, [])
+        self.assertIsNotNone(_runner(ws, 5, in_session=True))
+        out = self.learn(ws)
+        self.assertEqual(out["state"], "COMPLETED", out)
+        self.assertTrue(ws.store.one("SELECT COUNT(*) FROM knowledge_records")[0])
+        self.assertEqual(self.rev(ws).review_state, "RAW")
+        self.assertEqual([b["class"] for b in review.blocking(self.ws.store, self.episode)], ["transcript_not_verified"])
 
     def test_records_on_open_conflicts_are_flagged(self):
         cue = {"text": "harga di bawah 40", "caption_text": "harga di atas 40", "audio_text": None, "open_differences": [

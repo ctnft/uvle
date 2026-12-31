@@ -64,6 +64,9 @@ changing behaviour. CLI reference: README.md.
     passes for a human-verified revision and never silently replaces the active transcript.
 18. `learning.require_human_verified_transcript` and `learning.require_critical_coverage` stay locked. Never report
     an episode as learned while CRITICAL evidence is uninspected. Do not weaken the validator to make a run pass.
+    **Exception (ADR-039, approved by the owner 2026-12-31):** in a workspace marked provisional, inside an approved
+    provisional session, transcript-dependent passes may run on a machine-reconciled transcript. The results are never
+    authoritative, never compiled into a Skill and never promoted; report them as provisional, not as learned.
 19. Never present source-grounded knowledge as validated, profitable or a trading plan. External verification is
     `not_verified` and practical validation `not_validated` until real evidence exists (ADR-006, ADR-017).
 20. Changing a learning prompt or output schema means bumping its version in `learning/records.py`.
