@@ -115,6 +115,11 @@ def _file_signature(path: Path) -> tuple | None:
     return (st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev)
 
 
+def _artifact_hashes(task_dir: Path, *names: str) -> dict[str, str]:
+    """Recorded with a completed stage, so a later change of its stored output is detected (ADR-041)."""
+    return {n: sha256_file(task_dir / n) for n in names}
+
+
 def _task_dir_name(episode_id: str, key: str, fp: str) -> str:
     return f"learn-{episode_id[4:]}-{key.replace(':', '-')}-{fp[:8]}"
 
@@ -867,7 +872,8 @@ class LearningEngine:
         self._set_stage(st.key, "synthesis", "complete", st.fingerprint, True,
                         result_path=self.ws.relative(task_dir / "result.json"),
                         detail={"outcome": call.outcome, "counts": validation["counts"], "files_read": call.files_read,
-                                "reinspection_requests": call.structured.get("reinspection_requests", [])})
+                                "reinspection_requests": call.structured.get("reinspection_requests", []),
+                                "artifacts": _artifact_hashes(task_dir, "result.json", "index.json")})
         self.persist_knowledge(st.key, call.structured, validation, index, task_id)
         return "complete"
 
@@ -878,33 +884,46 @@ class LearningEngine:
                                                            "statement": " ".join(rec["statement"].split()).casefold(),
                                                            "evidence": sorted(rec["evidence_ids"])})[:10])
 
+    def knowledge_rows(self, key: str, output: dict, validation: dict, task_id: str, domain: str) -> list[dict]:
+        """What :meth:`persist_knowledge` stores for each record of one synthesis output (no write). Promotion derives
+        the rows again to prove that the stored records still come from the stored output (ADR-041)."""
+        rev = self.revision
+        local_to_id = {r["local_id"]: self.knowledge_id(key, r) for r in output.get("records", [])}
+        rows = []
+        for rec, v in zip(output.get("records", []), validation["records"]):
+            kid = local_to_id[rec["local_id"]]
+            deps = [local_to_id.get(d, d) for d in rec.get("depends_on", []) or []]
+            status = v["status"]
+            full = {"schema": KNOWLEDGE_SCHEMA_VERSION, "knowledge_id": kid, "domain": domain,
+                    "source_episode": self.episode_id, "source_video_sha256": self.episode["sha256"],
+                    "transcript_revision": {"number": rev.revision, "sha256": rev.sha256,
+                                            "review_state": rev.review_state},
+                    **{k: v2 for k, v2 in rec.items() if k not in ("local_id", "depends_on")},
+                    "local_id": rec["local_id"], "dependencies": deps,
+                    "dimensions": {"source_fidelity": status if status != "rejected" else "rejected",
+                                   "conceptual_completeness": rec["assessment"]["conceptual_completeness"],
+                                   "external_verification": "not_verified",
+                                   "operational_testability": rec["assessment"]["operational_testability"],
+                                   "practical_validation": "not_validated"},
+                    "version": {"record_version": 1, "stage_key": key, "task_id": task_id,
+                                "prompt": self._synthesis_prompt()[1]}}
+            if self.pathway == provisional.PROVISIONAL:
+                full |= {"pathway": provisional.PROVISIONAL, "support": v["support"]}
+            rows.append({"id": kid, "kind": rec["kind"], "domain": domain, "claim_class": rec["claim_class"],
+                         "statement": rec["statement"], "record_json": json.dumps(full, ensure_ascii=False),
+                         "validation_status": status, "validation_json": json.dumps(v, ensure_ascii=False),
+                         "evidence": sorted(set(rec["evidence_ids"])), "reasons": v["reasons"]})
+        return rows
+
     def persist_knowledge(self, key: str, output: dict, validation: dict, index: dict, task_id: str,
                           domain: str | None = None) -> list[str]:
         rev = self.revision
         domain = domain or self.domain
-        local_to_id = {r["local_id"]: self.knowledge_id(key, r) for r in output.get("records", [])}
         stamp, ids = now(), []
         with self.store.transaction():
-            for rec, v in zip(output.get("records", []), validation["records"]):
-                kid = local_to_id[rec["local_id"]]
+            for r in self.knowledge_rows(key, output, validation, task_id, domain):
+                kid, status = r["id"], r["validation_status"]
                 ids.append(kid)
-                deps = [local_to_id.get(d, d) for d in rec.get("depends_on", []) or []]
-                status = v["status"]
-                full = {"schema": KNOWLEDGE_SCHEMA_VERSION, "knowledge_id": kid, "domain": domain,
-                        "source_episode": self.episode_id, "source_video_sha256": self.episode["sha256"],
-                        "transcript_revision": {"number": rev.revision, "sha256": rev.sha256,
-                                                "review_state": rev.review_state},
-                        **{k: v2 for k, v2 in rec.items() if k not in ("local_id", "depends_on")},
-                        "local_id": rec["local_id"], "dependencies": deps,
-                        "dimensions": {"source_fidelity": status if status != "rejected" else "rejected",
-                                       "conceptual_completeness": rec["assessment"]["conceptual_completeness"],
-                                       "external_verification": "not_verified",
-                                       "operational_testability": rec["assessment"]["operational_testability"],
-                                       "practical_validation": "not_validated"},
-                        "version": {"record_version": 1, "stage_key": key, "task_id": task_id,
-                                    "prompt": self._synthesis_prompt()[1]}}
-                if self.pathway == provisional.PROVISIONAL:
-                    full |= {"pathway": provisional.PROVISIONAL, "support": v["support"]}
                 previous = self.store.one("SELECT validation_status FROM knowledge_records WHERE id=?", (kid,))
                 self.store.conn.execute(
                     "INSERT INTO knowledge_records(id, episode_id, kind, domain, claim_class, statement, "
@@ -915,15 +934,14 @@ class LearningEngine:
                     "updated_at=excluded.updated_at WHERE (knowledge_records.record_json, "
                     "knowledge_records.validation_status, knowledge_records.validation_json) IS NOT "
                     "(excluded.record_json, excluded.validation_status, excluded.validation_json)",
-                    (kid, self.episode_id, rec["kind"], domain, rec["claim_class"], rec["statement"],
-                     self.episode["sha256"], rev.id, key, json.dumps(full, ensure_ascii=False), status,
-                     json.dumps(v, ensure_ascii=False), stamp, stamp))
+                    (kid, self.episode_id, r["kind"], domain, r["claim_class"], r["statement"],
+                     self.episode["sha256"], rev.id, key, r["record_json"], status, r["validation_json"], stamp, stamp))
                 self.store.conn.execute("DELETE FROM knowledge_evidence WHERE knowledge_id=?", (kid,))
-                for eid in sorted(set(rec["evidence_ids"])):
+                for eid in r["evidence"]:
                     self.store.conn.execute("INSERT INTO knowledge_evidence VALUES (?,?)", (kid, eid))
                 if previous is None or previous["validation_status"] != status:
                     self._history(kid, previous["validation_status"] if previous else None, status,
-                                  "deterministic validation" + (f": {'; '.join(v['reasons'])}" if v["reasons"] else ""))
+                                  "deterministic validation" + (f": {'; '.join(r['reasons'])}" if r["reasons"] else ""))
             for old in self.store.query("SELECT id, validation_status FROM knowledge_records WHERE episode_id=? AND "
                                         "stage_key=? AND transcript_revision_id=? AND validation_status<>'superseded'",
                                         (self.episode_id, key, rev.id)):
@@ -1134,7 +1152,8 @@ class LearningEngine:
                         result_path=self.ws.relative(task_dir / "result.json"),
                         detail={"grader_version": graded["grader_version"], "counts": graded["counts"],
                                 "cases": len(cases), "auto_graded": graded["auto_graded"],
-                                "auto_passed": graded["auto_passed"], "files_read": call.files_read})
+                                "auto_passed": graded["auto_passed"], "files_read": call.files_read,
+                                "artifacts": _artifact_hashes(task_dir, "result.json", "cases.json")})
         return "complete"
 
     # -- coverage ------------------------------------------------------------------------------------------

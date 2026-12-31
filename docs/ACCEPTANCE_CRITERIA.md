@@ -59,6 +59,14 @@ passed; unattended batch is still disabled and awaits separate approval.
 | Q-1 | Comprehension cases (range, probe, control) are answered from knowledge only and graded deterministically; fabricated knowledge references fail | Auto |
 | S-1 | Injection in corrected subtitles and on screen stays data; only Read is available; budget enforced; API keys refused | Auto + live `selftest learn` (pending approval) |
 | E-91 | Episode 91: corrected transcript registered and compared; the 19 V0.2 contradiction items re-checked; learning run with coverage, knowledge and comprehension results | Deterministic part done; live part pending approval |
+| P-1 | Learning promotion refuses unless schemas match, the target is unchanged, and every affected episode has unchanged sources, a HUMAN_VERIFIED transcript, complete stages, no CRITICAL gap, no blocking review item, matching outputs and knowledge, and calls that reconcile with approved sessions and budgets (ADR-041) | Auto: `test_v04_promotion.py` |
+| P-2 | Technical transfer bypasses none of the integrity checks, lists what is unfinished, and marks nothing as learned, accepted or eligible | Auto |
+| P-3 | An interruption at any step of the replacement keeps both copies; recovery is explicit, repeatable and stops at an unclear state | Auto (native Windows; process kill, interrupt, write failures) |
+| P-4 | Citing a cue and a frame is never reported as agreement; seven support dimensions stay separate; nothing changes eligibility | Auto: `test_v04_support.py`, `test_v04_provisional.py` |
+| P-5 | No known private kind of file is tracked or staged | Auto: `test_v04_distribution.py` |
+
+P-1 to P-5: deterministic owner acceptance on 2026-12-31, on synthetic data. This is not live learning acceptance; what
+is tested, validated only on Windows, or not covered is listed in ADR-041.
 
 ## Later versions (summary)
 * **V0.4:** Cross-episode contradictions appear as `conflicted` pairs in the compiled skill. The compiled

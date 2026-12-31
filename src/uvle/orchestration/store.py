@@ -867,6 +867,7 @@ class ProjectStore:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self._depth = 0
         self._views = 0
+        self._on_close: list = []
         self.generation = 0        # bumped when a view or transaction ends with a rollback (see snapshot_token)
 
     # -- lifecycle -------------------------------------------------------
@@ -895,8 +896,14 @@ class ProjectStore:
             raise
         return store
 
+    def on_close(self, callback) -> None:
+        """Run ``callback`` once, after the connection is closed (the workspace coordination lock, ADR-041)."""
+        self._on_close.append(callback)
+
     def close(self) -> None:
         self.conn.close()
+        while self._on_close:
+            self._on_close.pop()()
 
     def schema_version(self) -> int:
         exists = self.conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()

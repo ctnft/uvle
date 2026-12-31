@@ -52,3 +52,10 @@ frames), derived knowledge, the Claude subscription session, and the integrity o
 * Push only to the user's `origin` (GitHub, development tracking) and only when the user explicitly asks. The remote
   may be public: audit tracked files and `.gitignore` before every commit. Private material is never committed; back it
   up to a local or encrypted target instead.
+* Before a commit run `python -m uvle.util.distribution --staged`; without `--staged` it checks every tracked file. It
+  reads the staged bytes and reports local configuration, credentials, databases, media, subtitles, private prompts,
+  model files, virtual environments, archives and home directory paths. It is a filter, not a proof: it cannot
+  recognise every private sentence.
+* To share the source, never zip the project folder: that includes `.git`, `.venv`, `uvle.toml` and untracked private
+  files. Use `git archive --format=zip -o ../uvle-source.zip HEAD`. It exports only the files tracked in that commit,
+  without history. It does not judge them, so it is no substitute for reviewing the contents before sharing.

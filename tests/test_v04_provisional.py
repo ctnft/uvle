@@ -295,8 +295,10 @@ class PathwayTests(_LessonCase):
                           {"cues": {"CUE-a": cue, "CUE-b": clean, "CUE-c": bare}, "frames": {}})
         self.assertEqual([r["status"] for r in out["records"]], ["flagged", "supported", "flagged", "rejected"])
         self.assertIn("unresolved_conflict", out["records"][0]["support"]["labels"])
-        self.assertIn("cross_modal_agreement", out["records"][1]["support"]["labels"])
-        self.assertNotIn("cross_modal_agreement", out["records"][2]["support"]["labels"])   # two recognisers, one witness
+        self.assertIn("cue_text_matches_caption", out["records"][1]["support"]["labels"])
+        two_recognisers = out["records"][2]["support"]                        # one witness: they hear the same audio
+        self.assertNotIn("cue_text_matches_caption", two_recognisers["labels"])
+        self.assertEqual(two_recognisers["dimensions"]["machine_agreement"]["status"], "partial_or_same_channel")
         self.assertEqual(out["counts"], {"flagged": 2, "supported": 1, "rejected": 1})
 
     def test_the_strict_prompt_is_unchanged(self):
@@ -327,6 +329,16 @@ class PathwayTests(_LessonCase):
         self.ws.store.conn.execute("UPDATE knowledge_records SET validation_json='{}' WHERE id=?", (kid,))
         dec = next(c for c in claims.claims(self.ws, self.episode) if c["knowledge_id"] == kid)["decision"]
         self.assertTrue(dec["stale"])
+        old = {"labels": ["machine_supported", "cross_modal_agreement"], "channels": ["audio", "visual"]}      # v1 record
+        self.ws.store.conn.execute("UPDATE knowledge_records SET record_json=json_set(record_json, '$.support', json(?)) "
+                                   "WHERE id=?", (json.dumps(old), kid))
+        stored = self.ws.store.one("SELECT record_json FROM knowledge_records WHERE id=?", (kid,))[0]
+        shown = next(c for c in claims.claims(self.ws, self.episode) if c["knowledge_id"] == kid)
+        self.assertEqual(shown["stored_support_labels"], old["labels"])                 # history stays readable ...
+        self.assertNotIn("cross_modal_agreement", shown["support"]["labels"])           # ... and is not repeated
+        self.assertIn("transcript comparison", shown["support"]["dimensions"]["machine_agreement"]["comparisons"][0]["source"])
+        self.assertEqual(shown["support"]["dimensions"]["human_review"]["status"], "stale")
+        self.assertEqual(self.ws.store.one("SELECT record_json FROM knowledge_records WHERE id=?", (kid,))[0], stored)
         page = Path(claims.write_sheet(self.ws, "course")["page"]).read_text(encoding="utf-8")
         self.assertIn(kid, page)
         self.assertNotRegex(page, r"https?://")

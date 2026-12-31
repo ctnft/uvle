@@ -43,3 +43,18 @@ dist/
 # Caches
 /.uvle-cache/
 .pytest_cache/
+
+# Archives, private prompts and local model files: export with `git archive` instead (docs/SECURITY_AND_PRIVACY.md)
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+/prompt *
+/prompts/
+*.pem
+*.pt
+*.onnx
+*.gguf
+*.safetensors

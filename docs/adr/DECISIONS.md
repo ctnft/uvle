@@ -959,3 +959,55 @@ fixed that behaviour. The picture shows the comma; OCR lost it in some of the re
 readings share a wrong number, or no frame shows it, nothing is detected. Two
 similar captions that follow each other can still be merged; their numbers then appear as uncertain, which costs a look
 but hides nothing.
+
+## ADR-041: Promotion integrity, recoverable replacement, support dimensions, publication check (accepted by the owner 2026-12-31: deterministic engineering acceptance, not live learning acceptance)
+
+**Context.** An independent audit found that `workspace promote` accepted incomplete learning, missing or edited
+outputs, changed sources and calls without a session record; that a change or an interruption during the replacement
+could leave the target without its name or a change only in the archive; that a record citing a cue and a frame was
+labelled `cross_modal_agreement` although nothing had been compared; and that a ZIP of the project folder contains
+private files. All were reproduced on synthetic workspaces before the change.
+
+**Decision.**
+- *Two operations.* `workspace promote` (learning promotion) and `workspace technical-transfer`. Both require the
+  current schema on both sides, an unchanged target, the strict pathway, unchanged sources and images, outputs that match
+  their recorded hashes, knowledge that is derived again identically from those outputs, and every model call of the
+  pilot linked to an approved and confirmed session, in scope, in time and within budget. Learning promotion also needs
+  complete learning of every affected episode. Technical transfer lists and records what is unfinished instead. Neither
+  creates an acceptance or a review decision. Only episodes that differ from the target are examined.
+- *Workspace lock.* `workspaces/.locks/<name>.lock`, outside the renamed directories. Opening a workspace takes it shared,
+  the replacement takes it exclusively; nobody waits, so nothing can deadlock.
+- *Journal.* `workspaces/.promotions/active-<tx>.json`, written durably before the first rename. While it is open, both
+  names are closed to other commands. A failure before the replacement is confirmed is undone at once. After a kill,
+  `workspace promotion-recover` finishes or undoes it only if every directory has exactly the recorded content;
+  otherwise it lists the copies and leaves the decision to the owner. Nothing is deleted or overwritten.
+- *Support.* `evidence-support-v2` describes seven independent dimensions: availability, citation, machine agreement,
+  semantic support, human review, external verification, practical validation. Agreement needs a stored comparison and
+  names it. For numbers, value, unit, anchor, direction, condition and exception are listed separately. Meaning is
+  `not_assessed`: UVLE does not judge it. Labels of older records are kept and shown as stored. Eligibility,
+  ADR-039 and claim-level validation are unchanged.
+- *Publication.* `uvle.util.distribution` checks the Git index for private kinds; archives, prompts and model files are
+  ignored by Git.
+
+**Compatibility.** No schema change (11), no stage, prompt or output schema version change. Visual fingerprints are the
+same, so no completed model call has to be repeated. New synthesis and comprehension stages also record the hashes of
+their output files; for older stages only the derivation is checked.
+
+**Acceptance record.** What is established, and by what:
+
+| Aspect | State |
+|---|---|
+| Implemented safeguards | The decision above; `workspace promote`, `technical-transfer`, `promotion-recover` |
+| Regression-tested guarantees | Synthetic workspaces only, Python 3.11, 3.12 and 3.13: refusals, interruption at each step, repeated recovery, both copies kept, support dimensions, publication rules |
+| Platform-specific validation | Locks, renames and recovery run natively on Windows. Linux and macOS locking is not validated natively |
+| Historical artifacts | Synthesis and comprehension outputs completed before this decision may have no recorded output hash; only their derivation is checked. Hashes are never added afterwards, and nothing is learned again to obtain them. Outputs completed from now on record them at completion |
+| Live learning validation | None. No real workspace has been promoted, transferred or recovered with this code |
+
+**Remaining operational risks.**
+- The locks protect cooperating UVLE operations, not arbitrary external programs (nor an older UVLE). The comparison
+  after the renames detects a database change up to that moment, not later.
+- Integrity hashes detect inconsistencies. They do not protect against a coordinated change of every artifact and its
+  recorded hash.
+- Citing evidence does not establish that the evidence supports the meaning of a claim.
+- The publication check does not guarantee the absence of all private information.
+- On Windows an open file in a workspace makes the rename fail; the replacement is then undone.

@@ -12,10 +12,10 @@ compiles no Skill and is never promoted into the workspace it was copied from.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Collection
 
 from ..ai.runner import AIPolicyError
-from ..core.provenance import channels
+from ..core.provenance import KINDS
 from . import prompts
 
 STRICT, PROVISIONAL = "strict", "provisional"
@@ -108,54 +108,113 @@ PACKAGE_CUE_KEYS = ("caption_text", "audio_text", "original_text", "open_differe
 
 
 # -- classification ------------------------------------------------------------------------------------------------
-def classify_support(record: dict, cues: dict[str, dict], *, status: str) -> dict[str, Any]:
-    """What stands behind a record, by source channel. ``cues``: {cue id: {caption_match, audio_match, open}}."""
-    ids = record.get("evidence_ids", [])
-    cited = [cues[i] for i in ids if i in cues]
-    has_cue = any(i.startswith("CUE-") for i in ids)
-    visual = any(i.startswith(("FRM-", "ROI-")) for i in ids)
-    caption = bool(cited) and all(c["caption_match"] for c in cited)
-    audio = bool(cited) and all(c["audio_match"] for c in cited)
-    open_ = [o for c in cited for o in c["open"] if o["category"] in CONFLICT]
-    kinds = (["whisper_generated_srt"] if has_cue else []) + (["local_asr_output"] if audio else []) + \
-        (["local_ocr_output"] if caption else []) + (["retained_frame"] if visual else [])
-    seen = channels(kinds)
-    labels = (["machine_supported"] if status == "supported" else []) + (["caption_supported"] if caption else []) + \
-        (["audio_supported"] if audio else []) + (["visual_supported"] if visual else []) + \
-        (["unresolved_conflict"] if open_ else (["cross_modal_agreement"] if len(seen) >= 2 else [])) + \
-        (["excluded"] if status == "rejected" else [])
-    return {"labels": labels, "channels": sorted(seen), "open_conflicts": open_,
-            "note": "agreement between channels is not verification and says nothing about practical correctness"}
+SUPPORT_VERSION = "evidence-support-v2"          # v1 labels stay in the records that were stored with them
+
+
+def classify_support(record: dict, cues: dict[str, dict], *, status: str, frames: Collection[str] = (),
+                     human_review: dict | None = None) -> dict[str, Any]:
+    """What is known about the evidence of one record, in separate dimensions (ADR-041). They are not steps of one
+    confidence scale: none implies another, and nothing here changes a record's status or eligibility.
+
+    ``cues``: {cue id: {"comparisons": [...], "open": [...], "text"}} for the cues that exist; ``frames``: the frame
+    and region ids that exist. A comparison is listed only when it was made."""
+    ids = list(dict.fromkeys(record.get("evidence_ids", [])))
+    known = set(cues) | set(frames)
+    cited = {"cues": [i for i in ids if i in cues], "frames": [i for i in ids if i.startswith("FRM-") and i in known],
+             "regions": [i for i in ids if i.startswith("ROI-") and i in known]}
+    missing = [i for i in ids if i not in known]
+    open_ = [o for i in cited["cues"] for o in cues[i]["open"] if o["category"] in CONFLICT]
+    made = [c | {"cue_id": i} for i in cited["cues"] for c in cues[i]["comparisons"]]
+
+    def agrees(against: str) -> bool:            # every cited cue was compared with it, and every comparison agrees
+        found = {c["cue_id"]: c["agrees"] for c in made if c["against"] == against}
+        return bool(cited["cues"]) and all(found.get(i) for i in cited["cues"])
+
+    caption, asr = agrees("caption_text"), agrees("second_asr")
+    labels = [f"{k[:-1]}_cited" for k, v in cited.items() if v]
+    labels += ["missing_evidence"] if missing or not ids else []
+    labels += ["cue_text_matches_caption"] if caption else []
+    labels += ["cue_text_matches_second_asr"] if asr else []          # same audio: not a second witness
+    labels += ["unresolved_conflict"] if open_ else []
+    labels += ["excluded"] if status == "rejected" else []
+    agreement = "not_compared" if not made else "agrees" if caption and not open_ else "partial_or_same_channel" if \
+        any(c["agrees"] for c in made) else "does_not_agree"
+    return {"version": SUPPORT_VERSION, "labels": labels, "open_conflicts": open_, "dimensions": {
+        "evidence_availability": {"status": "missing" if missing or not ids else "available", "missing": missing},
+        "evidence_citation": cited,
+        "machine_agreement": {"status": agreement, "comparisons": made,
+                              "scope": "wording of the cited cues only; frames are cited, never compared here"},
+        "semantic_support": _semantic_support(record, [cues[i].get("text") or "" for i in cited["cues"]]),
+        "human_review": human_review or {"status": "not_reviewed"},
+        "external_verification": {"status": "not_verified"},
+        "practical_validation": {"status": "not_validated"}},
+        "note": "a citation shows where to look, and matching words are not proof of the claim"}
+
+
+def _semantic_support(record: dict, cited_text: list[str]) -> dict[str, Any]:
+    """The proposition a reviewer would judge. No machine step assesses it, so its status is always
+    ``not_assessed``; for a number every part is listed separately, with what the record states about it."""
+    out: dict[str, Any] = {"status": "not_assessed", "proposition": record.get("statement", "")}
+    num = record.get("numeric")
+    if num:
+        from ..transcript.textnorm import tokenize
+        said = {x.norm for t in cited_text for x in tokenize(t)}
+        values = num.get("values_text") or []
+        parts = {"value": values, "unit": num.get("unit"), "anchor": num.get("anchor"),
+                 # the schema has no field for these two: the reviewer reads them from the statement
+                 "direction": None, "applicable_exception": None,
+                 "condition": num.get("conditions") or record.get("condition")}
+        out["numeric"] = {k: {"stated": v or None, "status": "not_assessed" if v else "not_stated_separately"}
+                          for k, v in parts.items()}
+        out["numeric"]["value"]["literal_in_cited_cues"] = bool(values) and all(
+            x.norm in said for v in values for x in tokenize(v))
+        if num.get("anchor_ambiguous"):
+            out["numeric"]["anchor"]["status"] = "ambiguous"
+    return out
 
 
 def package_support_cues(index_cues: dict[str, dict]) -> dict[str, dict]:
-    """The support view of the cues in a provisional package."""
+    """The cues of a provisional package with the comparisons that can be made from the package itself."""
     from ..transcript.textnorm import tokenize
     norm = lambda t: [x.norm for x in tokenize(t or "")]             # noqa: E731
     out = {}
     for cid, c in index_cues.items():
         want, open_ = norm(c["text"]), c.get("open_differences", [])
         held = lambda other: bool(want) and f" {' '.join(want)} " in f" {' '.join(norm(other))} "   # noqa: E731
-        out[cid] = {"caption_match": not open_ and held(c.get("caption_text")), "audio_match": held(c.get("audio_text")),
-                    "open": open_}
+        made = []
+        if c.get("caption_text"):
+            made.append(comparison("caption_text", not open_ and held(c["caption_text"]), "package cue evidence"))
+        if c.get("audio_text"):
+            made.append(comparison("second_asr", held(c["audio_text"]), "package cue evidence"))
+        out[cid] = {"comparisons": made, "open": open_, "text": c["text"]}
     return out
+
+
+def comparison(against: str, agrees: bool, source: str) -> dict[str, Any]:
+    """One comparison that was made, with where it is recorded. Both sides are machine readings of the video."""
+    kind = {"caption_text": "local_ocr_output", "second_asr": "local_asr_output"}[against]
+    return {"against": against, "agrees": bool(agrees), "channel": KINDS[kind].channel, "derived": True, "source": source}
 
 
 def annotate(output: dict, validation: dict, index: dict) -> dict:
     """Provisional rules on top of the unchanged validator. They only ever lower a status."""
-    cues = package_support_cues(index["cues"])
+    cues, frames = package_support_cues(index["cues"]), index.get("frames", {})
     for rec, v in zip(output.get("records", []), validation["records"]):
-        support = classify_support(rec, cues, status=v["status"])
+        support = classify_support(rec, cues, status=v["status"], frames=frames)
+        missing = support["dimensions"]["evidence_availability"]["missing"]
+        if missing and v["status"] != "rejected":             # the validator refuses these too; never rely on one check
+            v["status"] = "rejected"
+            v["reasons"] = v["reasons"] + [f"cites evidence that does not exist: {', '.join(missing[:5])}"]
         if v["status"] == "supported" and support["open_conflicts"]:
             o = support["open_conflicts"][0]
             v["status"] = "flagged"
             v["reasons"] = v["reasons"] + [f"rests on an undecided {o['category'].replace('_', ' ')}: "
                                            f"'{o['transcript'][:60]}' / '{o['other'][:60]}'"]
         narrated = (rec.get("numeric") or {}).get("value_kind") == "narrated"
-        if v["status"] == "supported" and narrated and not {"caption_supported"} & set(support["labels"]):
+        if v["status"] == "supported" and narrated and not {"cue_text_matches_caption"} & set(support["labels"]):
             v["status"] = "flagged"
             v["reasons"] = v["reasons"] + ["a narrated number that no caption confirms"]
-        v["support"] = classify_support(rec, cues, status=v["status"])
+        v["support"] = classify_support(rec, cues, status=v["status"], frames=frames)
     counts: dict[str, int] = {}
     for v in validation["records"]:
         counts[v["status"]] = counts.get(v["status"], 0) + 1
@@ -169,5 +228,5 @@ def is_provisional_record(record_json: str | dict) -> bool:
 
 
 __all__ = ["STRICT", "PROVISIONAL", "PROVISIONAL_PROMPT_VERSION", "NOT_ACTIVE", "SYNTHESIS", "PathwayError", "pathway",
-           "activated", "require_active", "mark_workspace", "ready", "cue_view", "classify_support",
+           "activated", "require_active", "mark_workspace", "ready", "cue_view", "classify_support", "comparison", "SUPPORT_VERSION",
            "package_support_cues", "annotate", "is_provisional_record", "PACKAGE_CUE_KEYS"]

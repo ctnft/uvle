@@ -180,12 +180,23 @@ def add_parsers(commands) -> None:
 
 
 def add_workspace(wsub) -> None:
-    p = wsub.add_parser("promote", help="Make a verified pilot copy the workspace it was copied from (the previous "
-                                        "one is archived, never deleted; needs --yes)")
-    p.add_argument("pilot")
-    p.add_argument("--into", required=True, help="the workspace the pilot was copied from")
-    p.add_argument("--yes", action="store_true")
-    p.add_argument("--json", action="store_true")
+    for name, text in (("promote", "Make a pilot copy the workspace it was copied from, when every episode it affected is "
+                                   "learned (the previous one is archived, never deleted; needs --yes)"),
+                       ("technical-transfer", "Like promote, but keeps unfinished learning checkpoints, which stay "
+                                              "listed as unfinished. Nothing becomes learned, reviewed or eligible")):
+        p = wsub.add_parser(name, help=text)
+        p.add_argument("pilot")
+        p.add_argument("--into", required=True, help="the workspace the pilot was copied from")
+        p.add_argument("--yes", action="store_true")
+        p.add_argument("--json", action="store_true")
+    r = wsub.add_parser("promotion-recover", help="Show, and with --yes carry out, the safe way out of an interrupted "
+                                                  "promotion. Deletes nothing; an unclear state is left to you")
+    r.add_argument("transaction", nargs="?")
+    r.add_argument("--yes", action="store_true")
+    r.add_argument("--keep-current", action="store_true", help="your decision for an unclear state: leave every directory "
+                                                               "where it is and reopen the names (needs --note)")
+    r.add_argument("--note", default="")
+    r.add_argument("--json", action="store_true")
 
 
 # -- handlers ---------------------------------------------------------------------------------------------------
@@ -582,15 +593,42 @@ def cmd_workflow(args, config, root) -> int:
 
 def cmd_promote(args, config, root) -> int:
     from .library import promote
+    mode = promote.TECHNICAL if args.workspace_command == "technical-transfer" else promote.LEARNING
     try:
-        out = promote.promote(config, root, args.pilot, args.into, confirmed=args.yes)
+        out = promote.promote(config, root, args.pilot, args.into, confirmed=args.yes, mode=mode)
     except promote.PromotionError as exc:
         return _err(exc)
     if out["promoted"]:
-        text = f"promoted {args.pilot} -> {args.into}; previous {args.into} kept as {out['archived_previous_as']}"
+        text = (f"{'transferred' if mode == promote.TECHNICAL else 'promoted'} {args.pilot} -> {args.into}; previous "
+                f"{args.into} kept as {out['archived_previous_as']}")
     elif out["ok"]:
-        text = "all checks pass; repeat with --yes to promote\n" + json.dumps(out["facts"], indent=1)
+        text = "all checks pass; repeat with --yes\n" + json.dumps(out["facts"], indent=1)
     else:
-        text = "not promotable:\n" + "\n".join(f"  - {p}" for p in out["problems"])
+        text = ("not transferable:\n" if mode == promote.TECHNICAL else "not promotable:\n") + \
+            "\n".join(f"  - {p}" for p in out["problems"])
+    if mode == promote.TECHNICAL and out["incomplete"]:
+        text += "\nstill unfinished (stays so):\n" + "\n".join(f"  - {i}" for i in out["incomplete"])
     _out(out, args.json, text)
     return 0 if out["ok"] else 4
+
+
+def cmd_promotion_recover(args, config, root) -> int:
+    from .library import promote
+    try:
+        out = promote.recover(config, root, confirmed=args.yes, transaction=args.transaction,
+                              keep_current=args.keep_current, note=args.note)
+    except (promote.PromotionError, OSError) as exc:
+        return _err(exc)
+    lines = [f"{out['state'].replace('_', ' ')}" + (f": {out['transaction']}" if out.get("transaction") else "")]
+    lines += [f"  {c['name']}: " + ("missing" if not c["exists"] else {
+        "pilot": "holds the pilot, unchanged", "target": "holds the previous target, unchanged"}.get(
+            c["content"], f"{c['content']}")) for c in out.get("copies", [])]
+    if out["state"] == "planned":
+        lines.append({"close": "nothing was moved; --yes reopens both names",
+                      "restore": "--yes gives the target its name back; the pilot stays as it is",
+                      "finish": "--yes completes the names and markers of the finished replacement"}[out["action"]])
+    elif out["state"] == "owner_decision_required":
+        lines.append("the copies are not the recorded ones, so nothing is moved. Check them; to reopen the names with every "
+                     "directory where it is now: --keep-current --note \"...\" --yes")
+    _out(out, args.json, "\n".join(lines))
+    return 0 if out["recovered"] or out["state"] in ("nothing_to_recover", "planned") else 4

@@ -31,7 +31,7 @@ def _cue_evidence(store, revision_id: int) -> dict[str, dict]:
     items = {c["cue_id"]: c["items"] for c in rec["cues"]} if rec else {}
     out = {r["cue_id"]: {"cue_id": r["cue_id"], "start_ms": r["start_ms"], "end_ms": r["end_ms"],
                          "transcript": r["text"], "caption": None, "audio": None, "caption_match": False,
-                         "audio_match": False, "open": [], "compared": False}
+                         "audio_match": False, "open": [], "compared": False, "comparisons": [], "text": r["text"]}
            for r in store.query("SELECT * FROM transcript_revision_cues WHERE revision_id=?", (revision_id,))}
     for c in cmp_["cues"] if cmp_ else []:
         open_ = [{"category": i["category"], "transcript": i["from"], "other": i["to"], "reason": i["reason"]}
@@ -39,7 +39,11 @@ def _cue_evidence(store, revision_id: int) -> dict[str, dict]:
         if c["cue_id"] not in items and c["outcome"] not in MATCHES:
             open_ = [{"category": "unresolved_conflict", "transcript": c["text"], "other": c["caption_text"] or "",
                       "reason": c["reason"]}]
-        out[c["cue_id"]] |= {"caption": c["caption_text"], "audio": c.get("audio_text"), "compared": True, "open": open_,
+        source = f"transcript comparison {cmp_['inputs_sha256'][:12]}"
+        made = [provisional.comparison("caption_text", c["outcome"] in MATCHES, source)] if c["caption_text"] else []
+        if c.get("audio_text"):
+            made.append(provisional.comparison("second_asr", bool(c.get("audio_agrees_with_transcript")), source))
+        out[c["cue_id"]] |= {"comparisons": made, "caption": c["caption_text"], "audio": c.get("audio_text"), "compared": True, "open": open_,
                              "caption_match": c["outcome"] in MATCHES,
                              "audio_match": bool(c.get("audio_agrees_with_transcript"))}
     return out
@@ -71,7 +75,11 @@ def claims(ws, episode_id: str) -> list[dict[str, Any]]:
         cited = [cues[i] for i in rec["evidence_ids"] if i in cues]
         frames = [dict(f) for i in rec["evidence_ids"] if i.startswith("FRM-") for f in store.query(
             "SELECT id, timestamp_ms, path FROM frames WHERE id=?", (i,))]
+        regions = [i for i in rec["evidence_ids"] if i.startswith("ROI-") and store.one("SELECT 1 FROM regions WHERE id=?",
+                                                                                       (i,))]
         dec = decided.get(row["id"])
+        reviewed = None if dec is None else {"status": "stale" if dec["record_sha256"] != digest else dec["decision"],
+                                             "scope": NOT_VERIFICATION}
         limits = [rec["uncertainty"]] if rec.get("uncertainty") else []
         if any(not c["compared"] for c in cited):
             limits.append("a cited cue was never compared with the captions")
@@ -85,8 +93,10 @@ def claims(ws, episode_id: str) -> list[dict[str, Any]]:
             "claim_class": row["claim_class"], "validation_status": row["validation_status"],
             "pathway": rec.get("pathway", provisional.STRICT),
             "times_ms": sorted({c["start_ms"] for c in cited} | {f["timestamp_ms"] for f in frames}),
-            "cues": cited, "frames": frames, "support": provisional.classify_support(rec, cues,
-                                                                                     status=row["validation_status"]),
+            "cues": [{k: v for k, v in c.items() if k not in ("comparisons", "text")} for c in cited], "frames": frames, "support": provisional.classify_support(
+                rec, cues, status=row["validation_status"], frames=[f["id"] for f in frames] + regions,
+                human_review=reviewed),
+            "stored_support_labels": (rec.get("support") or {}).get("labels"),       # as recorded, never rewritten
             "limitations": limits, "record_sha256": digest,
             "eligibility": {"role": role["role"], "reason": role["role_reason"]} if role else
             {"role": "not_indexed", "reason": "run `uvle knowledge build`"},
@@ -136,7 +146,8 @@ def write_sheet(ws, collection_ref: str, *, entries: list[str] | None = None) ->
                         f"</span></td><td><b>{esc(c['statement'])}</b><div class=ev>"
                         f"{esc(json.dumps(c['interpretation'], ensure_ascii=False))}</div>{conflicts}<div class='ev "
                         f"muted'>limits: {esc('; '.join(c['limitations']) or 'none recorded')}</div></td><td>{cues}{pics}"
-                        f"</td><td>{esc(', '.join(c['support']['labels']))}<br>{esc(c['eligibility']['role'])}<br>"
+                        f"</td><td>{esc(', '.join(c['support']['labels']))}<br>meaning of the claim: "
+                        f"{esc(c['support']['dimensions']['semantic_support']['status'].replace('_', ' '))}<br>{esc(c['eligibility']['role'])}<br>"
                         f"{esc(dec['decision'] + (' (stale)' if dec['stale'] else '') if dec else 'not reviewed')}"
                         f"</td></tr>")
     out = ws.path("reports", "claim-review")

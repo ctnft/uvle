@@ -380,7 +380,11 @@ class ProgressiveLearningTests(_SessionCase):
 
 @needs_ffmpeg
 class PromotionTests(_SessionCase):
-    EPISODES = 1
+    EPISODES = 0
+
+    def setUp(self):
+        super().setUp()
+        cm.add(self.ws.store, self.col["id"], [self.episode])              # the real synthetic video, not a clone row
 
     def pilot(self):
         name = self.ws.name

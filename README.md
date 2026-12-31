@@ -123,7 +123,10 @@ none of these commands makes a model call). Step by step on Windows: [docs/QUICK
 | `uvle skill review\|release\|withdraw -w <ws> NAME --version N --note N --yes` | Your status decisions (never automatic) |
 | `uvle skill export -w <ws> NAME [--version N] [--to DIR] [--zip] [--allow-draft]` | Local folder or ZIP copy; never installed into an agent or uploaded |
 | `uvle workflow status\|advance -w <ws> COL` | Next step and exact command; run every due deterministic step (never starts a session) |
-| `uvle workspace promote PILOT --into TARGET [--yes]` | Check, then replace a target with its validated isolated pilot copy (old target archived) |
+| `uvle workspace promote PILOT --into TARGET [--yes]` | Learning promotion: check, then replace a target with its isolated pilot copy (old target archived). Refuses unless every affected episode is learned and all records and outputs are consistent (ADR-041) |
+| `uvle workspace technical-transfer PILOT --into TARGET [--yes]` | Same integrity checks, but keeps unfinished checkpoints and lists what is unfinished. Marks nothing as learned, accepted, reviewed or eligible for a Skill |
+| `uvle workspace promotion-recover [TX] [--yes]` · `--keep-current --note N --yes` | After an interrupted replacement: show the plan, then finish or undo it. Deletes nothing; an unclear state is left to you (`--keep-current` records your decision and moves nothing) |
+| `python -m uvle.util.distribution [--staged]` | Check the files Git would publish for private kinds (ADR-041). Read-only |
 
 Typical V0.3 flow after correcting a subtitle yourself:
 

@@ -55,14 +55,23 @@ def clone_workspace(source: str, dest: str, config, project_root: Path) -> Works
     the source is not migrated, not recovered and not written: an accepted workspace keeps its schema. Only the copy
     is migrated, when it is opened."""
     from ..util.paths import PathIsolationError, safe_join
-    from ..workspace import workspaces_root
+    from ..workspace import coordinate, workspaces_root
     try:
         src_root = safe_join(workspaces_root(config, project_root), source)
     except PathIsolationError as exc:
         raise WorkspaceError(str(exc)) from exc
-    src_db = src_root / "project.sqlite3"
-    if not (src_root / "workspace.json").is_file() or not src_db.is_file():
+    if not (src_root / "workspace.json").is_file() or not (src_root / "project.sqlite3").is_file():
         raise WorkspaceError(f"no workspace named '{source}'")
+    with_source = coordinate(src_root.parent, source)       # a promotion cannot rename the source while it is copied
+    try:
+        _copy_workspace(src_root, source, dest, config, project_root)
+    finally:
+        with_source.release()
+    return Workspace.open(dest, config, project_root)
+
+
+def _copy_workspace(src_root: Path, source: str, dest: str, config, project_root: Path) -> None:
+    src_db = src_root / "project.sqlite3"
     target = Workspace.create(dest, config, project_root)           # validates the name; refuses an existing path
     target.store.close()
     root = target.root
@@ -101,7 +110,6 @@ def clone_workspace(source: str, dest: str, config, project_root: Path) -> Works
                                (json.dumps(baseline, sort_keys=True),))
     finally:
         store.close()
-    return Workspace.open(dest, config, project_root)
 
 
 def table_fingerprints(conn) -> dict[str, str]:
