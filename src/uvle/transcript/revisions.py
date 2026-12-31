@@ -190,6 +190,12 @@ def set_state(store: ProjectStore, episode_id: str, number: int, to_state: str, 
                                 "transcript yourself")
         if rev.file_status != "active":
             raise RevisionError(f"revision {number} is not the active subtitle file")
+        from .assess import open_corrections
+        marked = open_corrections(store, rev)
+        if marked:
+            raise RevisionError(f"you marked cue(s) {', '.join(map(str, marked[:20]))} of revision {number} as needing "
+                                "correction: correct the subtitle file and `uvle transcript refresh`, or record a new "
+                                "decision on those cues (`uvle transcript cue-review`)")
         if path_check:
             row = store.one("SELECT path, kind FROM source_files WHERE id=?", (rev.source_file_id,))
             path = Path(row["path"])
