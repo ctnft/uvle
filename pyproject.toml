@@ -20,4 +20,4 @@ uvle = "uvle.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-uvle = ["config/*.toml"]
+uvle = ["config/*.toml", "transcript/*.ps1"]

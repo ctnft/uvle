@@ -64,10 +64,31 @@ def add_collection(csub) -> None:
                                                     "verification (verifies nothing)"))
     vm.add_argument("collection")
     vm.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all unverified)")
-    rs = _w(csub.add_parser("rescan", help="Scan the collection folder again and report what changed (registers "
-                                           "nothing new)"))
+    rs = _w(csub.add_parser("rescan", help="Scan the collection folder again and report what changed (stores "
+                                           "the scan manifest; registers no video and no transcript revision)"))
     rs.add_argument("collection")
     rs.add_argument("--no-probe", action="store_true")
+    cr = _w(csub.add_parser("caption-review", help="Compare transcripts with the visible captions of retained frames "
+                                                   "and, if configured, local speech recognition (no AI call; changes "
+                                                   "no transcript and no verification state)"))
+    cr.add_argument("collection")
+    cr.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    cr.add_argument("--asr", choices=("off", "auto", "always"), default="auto",
+                    help="auto: only episodes whose captions leave numbers, meaning or cues open")
+    cr.add_argument("-q", "--quiet", action="store_true")
+    cp = _w(csub.add_parser("caption-report", help="Comparison totals and the review queue (read-only)"))
+    cp.add_argument("collection")
+    cc = _w(csub.add_parser("caption-candidates", help="Write separate, unverified candidate SRT files and diffs into "
+                                                       "the private reports folder (your files are never written)"))
+    cc.add_argument("collection")
+    cc.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    ch = _w(csub.add_parser("changes", help="Subtitles that changed on disk and the revision each would become "
+                                            "(strictly read-only)"))
+    ch.add_argument("collection")
+    ac = _w(csub.add_parser("apply-changes", help="Register exactly the listed subtitle contents as new RAW revisions "
+                                                  "(needs --yes)"))
+    ac.add_argument("tokens", nargs="+", help="SRC-...@new:<sha> tokens from `collection changes`")
+    ac.add_argument("--yes", action="store_true")
 
 
 def add_knowledge(knsub) -> None:
@@ -144,7 +165,7 @@ def add_workspace(wsub) -> None:
 
 # -- handlers ---------------------------------------------------------------------------------------------------
 V04_COLLECTION = ("scan", "import", "prepare", "inventory", "transcripts", "transcript-verify", "rescan",
-                  "transcript-review", "review-sheets", "verify-manifest")
+                  "transcript-review", "review-sheets", "verify-manifest", "changes", "apply-changes", "caption-review", "caption-report", "caption-candidates")
 V04_TRANSCRIPT = ("assess", "cue-review")
 
 
@@ -184,11 +205,24 @@ def cmd_transcript_review(args, config, root) -> int:
 V04_KNOWLEDGE = ("build", "search", "relations", "relation-decide", "relate", "index-status")
 
 
+def _caption_text(rep: dict, *, limit: int) -> str:
+    t = rep["totals"]
+    lines = [f"compared {t['assessed']} of {t['episodes']} episodes, {t['cues']} cues ({t['cues_with_caption']} with a "
+             f"visible caption); caption styles {t['styles']}; audio compared in {t['audio_compared']}",
+             "outcomes: " + "  ".join(f"{k}={v}" for k, v in t["outcomes"].items() if v),
+             "proposals: " + ("  ".join(f"{k}={v}" for k, v in sorted(t["proposals"].items())) or "none"),
+             f"cues to review: {t['to_review']}"]
+    for q in rep["queue"][:limit]:
+        lines.append(f"  #{q['position']} [{q['style']}] {q['to_review']}/{q['cues']} to review, {q['material']} material")
+    return "\n".join(lines + [rep["note"]])
+
+
 def cmd_collection(args, config, root) -> int:
-    from .library import importer, scan as sc, transcript_review as tr
+    from .library import caption_review as cr, importer, scan as sc, transcript_review as tr
+    from .transcript import changes
     from .transcript.revisions import RevisionError
     sub = args.collection_command
-    ws = _open(args, config, root, view=sub in ("inventory", "transcripts"))
+    ws = _open(args, config, root, view=sub in ("inventory", "transcripts", "changes", "caption-report"))
     try:
         if sub == "scan":
             overrides = importer.load_overrides(args.overrides)
@@ -291,6 +325,38 @@ def cmd_collection(args, config, root) -> int:
             _out(out, args.json, "\n".join(f"{r['episode_id']} r{r['revision']}: {r.get('state') or r['refused']}"
                                            for r in out["results"]))
             return 0 if all("state" in r for r in out["results"]) else 4
+        if sub == "caption-review":
+            log = None if args.quiet or args.json else (lambda m: print(m, flush=True))
+            out = cr.review_collection(ws, args.collection, entries=args.entries, asr=args.asr, log=log)
+            _out(out, args.json, _caption_text(out["report"], limit=0) +
+                 "".join(f"\nnot compared #{f['position']}: {f['reason']}" for f in out["failed"]))
+            return 0 if not out["failed"] else 4
+        if sub == "caption-report":
+            out = cr.collection_report(ws, args.collection)
+            _out(out, args.json, _caption_text(out, limit=20))
+            return 0
+        if sub == "caption-candidates":
+            out = cr.write_candidates(ws, args.collection, entries=args.entries)
+            _out(out, args.json, "\n".join([f"#{w['position']}: {w['proposals_used']} proposal(s) used, "
+                                            f"{w['cues_still_open']} cue(s) still open" for w in out["written"]] +
+                                           [f"#{s['position']}: skipped, {s['reason']}" for s in out["skipped"]] +
+                                           [f"folder: {out['directory']}", out["note"]]))
+            return 0
+        if sub == "changes":
+            out = importer.detect_changes(ws, args.collection)
+            lines = [f"checked {out['checked']} entries: {len(out['transcript_changes'])} changed subtitle(s), "
+                     f"{len(out['missing'])} missing file(s)"]
+            for c in out["transcript_changes"]:
+                lines.append(f"  #{c['position']} {c['file']}: {c.get('cues_changed', '?')} cue(s) differ from revision "
+                             f"{c['current_revision']} ({c['current_state']})\n      {c['apply_token']}")
+            lines += [f"  #{m['position']} missing: {m['file']}" for m in out["missing"]]
+            _out(out, args.json, "\n".join(lines + [out["note"]]))
+            return 0
+        if sub == "apply-changes":
+            out = changes.apply(ws, args.tokens, confirmed=args.yes)
+            _out(out, args.json, "\n".join(f"{r['episode_id']}: revision {r['revision']} {r['state']}"
+                                           for r in out["applied"]) + "\n" + out["note"])
+            return 0
         if sub == "rescan":
             out = importer.rescan(ws, args.collection, probe_media=not args.no_probe)
             _out(out, args.json, out.get("message") or ("  ".join(f"{k}={v}" for k, v in out["counts"].items())

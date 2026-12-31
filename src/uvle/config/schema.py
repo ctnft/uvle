@@ -143,6 +143,29 @@ SPEC: dict[str, dict[str, Field]] = {
         "glossary": Field(list, [], "Technical terms you expect; close variants in a transcript are listed for "
                           "review (never replaced).", allow_empty=True),
     },
+    "caption_review": {
+        "region_left": Field(float, 0.0, "Caption region: left edge as a fraction of the frame width.", minimum=0,
+                             maximum=1),
+        "region_top": Field(float, 0.735, "Caption region: top edge as a fraction of the frame height.", minimum=0,
+                            maximum=1),
+        "region_width": Field(float, 1.0, "Caption region: width as a fraction of the frame width.", minimum=0.05,
+                              maximum=1),
+        "region_height": Field(float, 0.2, "Caption region: height as a fraction of the frame height.", minimum=0.02,
+                               maximum=1),
+        "ocr_language": Field(str, "en-US", "Installed Windows OCR language used to read captions (Latin script)."),
+        "verbatim_share": Field(float, 0.9, "Share of transcript words found in the captions from which captions count "
+                                "as verbatim; below it they are treated as summaries.", minimum=0.5, maximum=1),
+        "max_targeted_frames": Field(int, 60, "Extra caption crops per episode where retained frames show no usable "
+                                     "caption (0 = none).", minimum=0, maximum=1000),
+        "asr_python": Field(str, "", "Absolute path of a Python that has openai-whisper installed. Empty: local "
+                            "speech recognition is off."),
+        "asr_model": Field(str, "", "Absolute path of a local Whisper model file. Nothing is ever downloaded."),
+        "asr_language": Field(str, "id", "Spoken language code for local speech recognition."),
+        "asr_min_ram_mb": Field(int, 2200, "Do not start speech recognition with less available RAM.", minimum=512,
+                                maximum=65536),
+        "asr_timeout_seconds": Field(int, 3600, "Upper bound for one speech recognition run.", minimum=30,
+                                     maximum=86400),
+    },
     "ai": {
         "provider": Field(str, "claude_code", "Only the official, locally authenticated Claude Code CLI "
                           "is supported.", choices=("claude_code",), locked=True),
@@ -330,6 +353,12 @@ def _cross_field_errors(data: dict) -> list[str]:
     glossary = review.get("glossary")
     if isinstance(glossary, list) and any(not isinstance(t, str) or not t.strip() for t in glossary):
         errors.append("transcript_review.glossary entries must be non-empty strings")
+    caption = data.get("caption_review", {}) if isinstance(data.get("caption_review"), dict) else {}
+    for start, size in (("region_left", "region_width"), ("region_top", "region_height")):
+        a = caption.get(start, SPEC["caption_review"][start].default)
+        b = caption.get(size, SPEC["caption_review"][size].default)
+        if _num(a) and _num(b) and a + b > 1.0001:
+            errors.append(f"caption_review.{start} + caption_review.{size} must be <= 1")
     terms = visual.get("transcript_cue_terms")
     if isinstance(terms, list) and any(t != t.lower() or not t.strip() for t in terms if isinstance(t, str)):
         errors.append("visual.transcript_cue_terms entries must be non-empty lower-case strings")

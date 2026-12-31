@@ -125,3 +125,28 @@ These are heuristics. A transcript without findings may still be wrong.
 
 Storage: workspace 1.8 GB for 88 episodes (no video copies). AI calls per completed episode: not measured yet (no
 new live call; EP91's earlier run is the only data point).
+
+## Caption-grounded review (ADR-038)
+
+Deterministic comparison of each subtitle cue with the caption burned into the video. No model calls. Every
+verification state is unchanged (87 RAW, 1 HUMAN_VERIFIED) and no subtitle file was written.
+
+| Measure (88 episodes, 4 026 cues) | Result |
+|---|---|
+| Cues with a readable caption | 4 021 (3 without a caption, 2 unreadable) |
+| Matching the caption (exact / formatting only) | 2 266 (771 / 1 495) |
+| Close-spelling differences / technical terms | 952 / 162 |
+| Numerical / semantic conflicts | 36 / 197 |
+| Unresolved, mostly because 18 episodes use condensed captions | 408 |
+| Cues to check | 1 760 (44 %) |
+| Frames read | 8 511 retained frames reused, 867 crops extracted (37.7 MB) |
+| OCR time | about 6–10 s per episode, once; recomputing all 88 from the cache takes about 25 s |
+| Local speech recognition (optional) | about 29 s per 160 s of audio, peak 1.7 GB; run on one episode only |
+
+Quality checks on real content:
+
+- In two pilot episodes, 46 of 49 flagged cues were true subtitle/caption differences; the 3 false alarms were fixed.
+- A review of all 78 numerical conflicts found many that were notation only ("2R" and "dua R", "+100" and "plus
+  seratus", "2 juta 500 ribu" and "Rp2.500.000"). After the narrow normalisation in `textnorm-v4`, 36 remain.
+- Not measured: how many errors the comparison misses. A cue that matches its caption may still differ from the
+  speech, because a caption is not the audio.

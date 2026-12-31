@@ -85,3 +85,14 @@ No dependencies were added in V0.3. The learning engine, schemas, validation, co
 standard library. Learning calls use Claude Code's `--output-format stream-json --verbose`, a documented option of
 the same CLI; nothing new was installed. OCR was evaluated without installing anything (docs/OCR_EVALUATION.md); any
 install needs separate approval, an exact pin and an entry here.
+
+## ADR-038 update (2026-12-31)
+
+No Python dependency was added. Two optional tools that already exist on the machine can be called as subprocesses:
+
+| Tool | Version | Licence | Use | Without it |
+|---|---|---|---|---|
+| Windows OCR (`Windows.Media.Ocr`) through Windows PowerShell 5.1 | part of Windows; the build is recorded with each reading | OS component | reads burned-in captions, offline | no caption evidence |
+| openai-whisper with PyTorch (CPU) in a separate interpreter | 20250625 / 2.15.0 | MIT / BSD-3-Clause | comparison evidence, off unless `caption_review.asr_python` and `asr_model` are set | no audio comparison |
+
+The Whisper model is a local file given by path; UVLE never downloads one.

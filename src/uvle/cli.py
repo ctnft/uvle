@@ -176,7 +176,8 @@ def _add_v03_commands(commands) -> None:
     st.add_argument("--history", action="store_true", help="Include review events")
     ep(trsub.add_parser("revisions", help="All revisions with their review history"))
     ep(trsub.add_parser("refresh", help="Re-hash registered subtitle files; register changed content as a new "
-                                         "revision (files are only read)"))
+                                         "revision (files are only read). To look without registering: "
+                                         "`collection changes`"))
     for name, text in (("verify", "Confirm YOU reviewed a revision: sets HUMAN_VERIFIED (needs --yes)"),
                        ("review", "Mark a revision as under human review (HUMAN_REVIEW)"),
                        ("unverify", "Withdraw verification (back to HUMAN_REVIEW)")):

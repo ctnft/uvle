@@ -76,6 +76,9 @@ OPERATIONAL: tuple[tuple[str, str], ...] = (
     *(("transcript_review", k) for k in ("min_cue_ms", "max_cue_ms", "max_chars_per_second", "max_gap_seconds",
                                          "max_leading_seconds", "end_tolerance_seconds", "repeat_ngram_words",
                                          "glossary")),
+    *(("caption_review", k) for k in ("region_left", "region_top", "region_width", "region_height", "ocr_language",
+                                      "verbatim_share", "max_targeted_frames", "asr_python", "asr_model",
+                                      "asr_language", "asr_min_ram_mb", "asr_timeout_seconds")),
 )
 
 VERSIONS: dict[str, dict[str, Any]] = {

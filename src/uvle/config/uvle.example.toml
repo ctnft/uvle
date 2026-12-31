@@ -70,6 +70,20 @@ end_tolerance_seconds = 10.0
 repeat_ngram_words = 3
 glossary = []
 
+[caption_review]                  # visible captions and optional local speech recognition as comparison evidence
+region_left = 0.0
+region_top = 0.735
+region_width = 1.0
+region_height = 0.2
+ocr_language = "en-US"
+verbatim_share = 0.9
+max_targeted_frames = 60
+asr_python = ""                  # absolute path of a Python with openai-whisper; empty = off
+asr_model = ""                   # absolute path of a local model file; never downloaded
+asr_language = "id"
+asr_min_ram_mb = 2200
+asr_timeout_seconds = 3600
+
 [ai]
 provider = "claude_code"         # LOCKED
 claude_executable = "claude"

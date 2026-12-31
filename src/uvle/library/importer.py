@@ -97,7 +97,7 @@ def import_scan(ws, scan_id: str, *, collection: str | None, confirmed: bool) ->
     by_path = {v["path"]: v for v in manifest["videos"]}
     t_by_path = {t["path"]: t for t in manifest["transcripts"]}
     manager = SourceManager(ws, tools_from(ws))
-    results, refused = [], []
+    results, refused, not_applied = [], [], []
     in_collection = {r["episode_id"] for r in cm.entries(store, col["id"])}
     for item in plan["register"]:
         v = by_path[item["path"]]
@@ -109,6 +109,14 @@ def import_scan(ws, scan_id: str, *, collection: str | None, confirmed: bool) ->
                 if sc.sha256_file(Path(long_path(t_path))) != t_by_path[item["transcript"]]["sha256"]:
                     raise ImportError_(f"{item['transcript']} changed since the scan; scan again")
                 subs = [t_path]
+                prior = store.one("SELECT 1 FROM source_files WHERE episode_id=? AND kind='subtitle' AND "
+                                  "status='active'", (v["episode_id"],))
+                same = store.one("SELECT 1 FROM source_files WHERE episode_id=? AND kind='subtitle' AND sha256=? AND "
+                                 "status='active'", (v["episode_id"], t_by_path[item["transcript"]]["sha256"]))
+                if prior and not same:                  # an import never replaces a registered transcript as a side effect
+                    subs = []
+                    not_applied.append({"path": item["transcript"], "episode_id": v["episode_id"],
+                                        "next": f"uvle collection changes -w {ws.name} {name}"})
         except (ImportError_, OSError) as exc:
             refused.append({"path": item["path"], "reason": str(exc)})
             continue
@@ -151,7 +159,7 @@ def import_scan(ws, scan_id: str, *, collection: str | None, confirmed: bool) ->
                                                        "refused_files": refused[:500],
                                                        "sequence_gaps": plan["sequence"]["gaps"]}, actor="user")
     return {"preview": False, "scan_id": scan_id, "collection": col, "registered": results, "refused": refused,
-            "held_back": plan["held_back"], "sequence": plan["sequence"]}
+            "transcript_changes_not_applied": not_applied, "held_back": plan["held_back"], "sequence": plan["sequence"]}
 
 
 # -- preparation ------------------------------------------------------------------------------------------------
@@ -290,10 +298,9 @@ def transcript_verify(ws, tokens: list[str], *, confirmed: bool, note: str) -> d
 # -- refresh ----------------------------------------------------------------------------------------------------
 def rescan(ws, collection_ref: str, *, probe_media: bool = True) -> dict[str, Any]:
     """Scan the collection's registered root again and compare with what is registered. Registers nothing: new
-    files go through ``collection import`` of the new scan. Changed transcripts of registered episodes are recorded
-    as new RAW revisions (the files are only read); nothing learned is deleted."""
-    from ..orchestration.pipeline import tools_from
-    from ..sources.manager import SourceManager
+    files go through ``collection import`` of the new scan, and changed transcripts are only *proposed*
+    (``collection apply-changes`` registers the ones you choose). The only thing written is the scan manifest."""
+    from ..transcript import changes
     store = ws.store
     col = cm.get(store, collection_ref)
     row = store.one("SELECT root_path, last_scan_id FROM library_roots WHERE collection_id=?", (col["id"],))
@@ -331,14 +338,14 @@ def rescan(ws, collection_ref: str, *, probe_media: bool = True) -> dict[str, An
         else:
             diff["new_videos"].append({"path": v["path"], "episode_number": v.get("episode_number"),
                                        "pairing": v["pairing"]["status"]})
-    manager = SourceManager(ws, tools_from(ws))
     for ep in sorted(in_col):
-        res = manager.refresh_subtitles(ep)
-        if res["new_revisions"]:
-            diff["changed_transcripts"].append({"episode_id": ep, "new_revisions": res["new_revisions"],
-                                                "note": "registered as a new RAW revision; review and verify it"})
-        if res["missing"]:
-            diff["missing_sources"].append({"episode_id": ep, "transcripts_missing": res["missing"]})
+        for c in changes.detect(store, ep):
+            if c["change"] == "missing":
+                diff["missing_sources"].append({"episode_id": ep, "transcripts_missing": [c["file"]]})
+            else:
+                diff["changed_transcripts"].append({k: c.get(k) for k in ("episode_id", "file", "cues_changed",
+                                                                         "current_revision", "apply_token")} |
+                                                   {"note": "proposed only: nothing was registered"})
     for ep in sorted(in_col - seen_eps):
         diff["missing_sources"].append({"episode_id": ep, "video": "not found under the collection directory",
                                         "note": "kept; learned knowledge is not removed"})
@@ -354,6 +361,28 @@ def rescan(ws, collection_ref: str, *, probe_media: bool = True) -> dict[str, An
             "diff": diff, "counts": {k: len(v) for k, v in diff.items()},
             "next": (f"`uvle collection import -w {ws.name} --scan {manifest['scan_id']} --collection {col['name']}` "
                      "registers the new videos (preview first, then --yes)") if diff["new_videos"] else None}
+
+
+def detect_changes(ws, collection_ref: str) -> dict[str, Any]:
+    """Subtitle and video changes of the registered entries. Strictly read-only: not even a scan is stored."""
+    from ..sources.manager import active_video_path
+    from ..transcript import changes
+    store = ws.store
+    col = cm.get(store, collection_ref)
+    transcripts, missing = [], []
+    entries = cm.entries(store, col["id"])
+    for e in entries:
+        ep = e["episode_id"]
+        try:
+            active_video_path(ws, ep)
+        except FileNotFoundError:
+            missing.append({"position": e["position"], "episode_id": ep, "file": "video"})
+        for c in changes.detect(store, ep):
+            (missing if c["change"] == "missing" else transcripts).append({"position": e["position"]} | c)
+    return {"collection": col["id"], "checked": len(entries), "transcript_changes": transcripts,
+            "missing": missing, "registered": 0,
+            "note": "read-only: nothing was registered or stored. Apply chosen changes with `uvle collection "
+                    f"apply-changes -w {ws.name} TOKEN ... --yes`, or one episode with `uvle transcript refresh`."}
 
 
 # -- inventory --------------------------------------------------------------------------------------------------

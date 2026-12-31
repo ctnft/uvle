@@ -706,7 +706,7 @@ V0.3.3.
   revisions, and only after checking every token. File names, presence, parsing or collection approval never
   imply verification.
 - `collection rescan` reports new, changed, replaced, moved, missing and duplicate files. A changed subtitle
-  becomes a new RAW revision through the existing refresh. Unchanged episodes are never relearned because another
+  becomes a new RAW revision through the existing refresh (superseded by ADR-038: rescan only proposes it). Unchanged episodes are never relearned because another
   episode was added.
 
 **Alternatives rejected.** Copying videos into the workspace (doubles disk use; the originals stay
@@ -815,3 +815,47 @@ episode before any learning can start does not scale to hundreds of episodes.
 - **Local ASR** is a proposal only (docs/TRANSCRIPT_ASR_FEASIBILITY.md). Its output would be heuristic machine
   evidence, never verification.
 - Review aids are classified as operational configuration: they never change evidence or learning fingerprints.
+
+## ADR-038: Read-only change detection and caption-grounded transcript review (2026-12-31, V0.4; approved by the owner 2026-12-31)
+
+**Context.** `collection rescan` registered three subtitles the owner was still editing as new revisions, although it
+was run only to look. Separately, 87 transcripts wait for human verification, and the videos show burned-in captions
+that can be compared with the transcript.
+
+**Decision.**
+- **Looking and applying are separate.** `collection changes` is strictly read-only (it opens a view). `collection
+  rescan` stores a scan manifest and only *proposes* transcript revisions. `collection import` no longer replaces the
+  transcript of a registered episode as a side effect. New revisions come only from `collection apply-changes
+  TOKEN --yes` (the token names the exact content; a file edited again is refused) or `transcript refresh -e EP`.
+- **Caption evidence** (`transcript/captions.py`, `caption_reads`, migration 10). The caption region of retained
+  frames is read first; frames, ids and hashes are untouched. Extra crops are extracted only inside cues without
+  usable evidence (at most `max_targeted_frames`), as separate `CAP-…` files. The region is configured as fractions
+  of the frame. Each image is read at two sizes; frames whose readings contradict each other (cross-fades) are
+  unreadable.
+- **OCR** is the engine built into Windows (`Windows.Media.Ocr`), called through Windows PowerShell with an argv
+  list and a timeout. It is offline and adds no dependency. Without it, caption evidence is simply missing.
+- **Comparison** (`transcript/caption_compare.py`, `textnorm.py`) aligns the whole transcript with the caption
+  timeline word by word where the times are compatible. Only formatting is normalised; sign, decimals, percent,
+  ranges, negation, direction and conditions stay distinct, and ambiguous separators are never resolved. Episodes
+  whose captions *summarise* the speech are recognised, and their missing words are left unresolved rather than
+  reported as conflicts.
+- **Speech recognition is optional** (`transcript/asr.py`): a configured interpreter with openai-whisper and a local
+  model file, run as an isolated subprocess (`-I`, minimal environment, timeout, RAM check). UVLE imports neither
+  Whisper nor Torch, and downloads nothing. One run per episode, cached by audio, model, settings and helper hash.
+- **Proposals, not corrections.** A proposal is built only from words visible in the caption and carries its evidence
+  and certainty. `caption-candidates` writes a separate candidate SRT and a diff into the private reports folder, as
+  the owner's directive of 2026-12-31 permits. Proposals contradicted by the audio are left out. Subtitle files,
+  revisions, cue decisions and verification states are never changed.
+- **Rule 17 amendment** (approved by the owner 2026-12-31). CLAUDE.md rule 17 now permits separately stored,
+  machine-generated candidates and reconciled transcripts, provided that the original SRT and video are unchanged,
+  every modification is traceable, evidence is preserved, unresolved differences stay visible, and the artifact is
+  marked machine-generated, cannot pass for a verified revision and cannot silently replace the active transcript.
+  Still prohibited: modifying originals, silent correction, invented speech, automatic HUMAN_VERIFIED.
+- **Where the texts come from.** A subtitle file made by speech recognition is a derived artifact, not a transcript by
+  the author of the video. The video, its audio and its burned-in captions are the source. Captions may be
+  condensed, so they are not assumed to be a verbatim transcript either.
+- Agreement with a caption, or of caption and audio, never verifies a transcript.
+
+**Alternatives rejected.** Tesseract or RapidOCR (a new dependency that is not needed for these captions);
+comparing one midpoint frame per cue (captions and cues have different boundaries); the FFmpeg `whisper` filter (needs a
+model download, and showed no measured advantage); AI calls for OCR (cost).

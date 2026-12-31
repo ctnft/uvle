@@ -8,6 +8,9 @@ benchmark protocol (ADR-021).
 downloads or measurements on this machine. Treat them as approximate. Re-check each one against the official release
 page before any install request, and record the result in docs/DEPENDENCY_REPORT.md.
 
+**Update 2026-12-31 (ADR-038).** The OCR engine built into Windows is now used for burned-in *captions* only (large,
+high-contrast text). Chart labels remain out of scope, and the shortlist below still applies to them.
+
 ## Requirements (from the V0.3 command and CLAUDE.md)
 
 * Windows 11, Python 3.11–3.13, CPU-friendly (i7-13650HX, 20 GB RAM; the 6 GB GPU is optional).

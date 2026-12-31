@@ -102,8 +102,19 @@ V8_TABLES = ("library_scans", "library_roots", "library_hash_cache", "knowledge_
 V9_TABLES = ("transcript_cue_reviews", "transcript_assessments")
 
 
+V10_TABLES = ("transcript_comparisons", "asr_runs", "caption_reads")
+
+
+def strip_schema10(conn) -> None:
+    """Remove what migration 10 added (sqlite3 connection)."""
+    for table in V10_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.commit()
+
+
 def strip_schema9(conn) -> None:
-    """Remove what migration 9 added (sqlite3 connection)."""
+    """Remove what migrations 9 and 10 added (sqlite3 connection)."""
+    strip_schema10(conn)
     for table in V9_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.commit()

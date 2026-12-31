@@ -18,7 +18,7 @@ from typing import Any, Iterator
 
 from ..util.redact import redact
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 STAGE_STATES = ("pending", "running", "complete", "failed", "interrupted", "paused", "skipped")
 
 MIGRATIONS: dict[int, str] = {
@@ -782,6 +782,42 @@ MIGRATIONS: dict[int, str] = {
         created_at TEXT NOT NULL
     );
     CREATE INDEX idx_cue_reviews_revision ON transcript_cue_reviews(revision_id, seq);
+    """,
+    10: """
+    CREATE TABLE caption_reads (                         -- text read from a frame's caption region (untrusted data)
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        source_sha256 TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        frame_id TEXT,                                   -- the retained frame it was read from, if any
+        origin TEXT NOT NULL CHECK (origin IN ('retained', 'targeted')),
+        image_path TEXT NOT NULL,                        -- workspace-relative
+        crop_json TEXT NOT NULL,                         -- [x, y, width, height] in frame pixels
+        scale REAL NOT NULL,
+        engine TEXT NOT NULL,                            -- engine, language, OS build and script hash
+        lines_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (episode_id, source_sha256, timestamp_ms, origin, crop_json, scale, engine, image_path)
+    );
+    CREATE TABLE asr_runs (                              -- machine-generated comparison evidence, never a verification
+        episode_id TEXT NOT NULL REFERENCES episodes(id),
+        source_sha256 TEXT NOT NULL,
+        config_sha256 TEXT NOT NULL,                     -- model content, language, interpreter, helper version
+        meta_json TEXT NOT NULL,
+        segments_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (episode_id, source_sha256, config_sha256)
+    );
+    CREATE TABLE transcript_comparisons (                -- findings and proposals for one exact revision
+        revision_id INTEGER NOT NULL REFERENCES transcript_revisions(id) ON DELETE CASCADE,
+        inputs_sha256 TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        is_current INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT NOT NULL,
+        results_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (revision_id, inputs_sha256)
+    );
     """,
 }
 

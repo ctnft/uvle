@@ -1,7 +1,7 @@
 # Local speech recognition as review evidence: feasibility (2026-12-31)
 
-**Status: proposal. Nothing is installed, integrated or enabled. A decision is needed before any integration
-(CLAUDE.md rule 1).** A machine transcript can only be *machine-generated evidence* for where a person should listen.
+**Status: decided. The owner approved option A (the already installed openai-whisper) as optional comparison evidence
+on 2026-12-31; see ADR-038. Nothing was installed or downloaded.** A machine transcript can only be *machine-generated evidence* for where a person should listen.
 It never verifies a transcript (ADR-015, ADR-037).
 
 ## What is already on this machine

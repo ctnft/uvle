@@ -43,11 +43,26 @@ python -m uvle transcript cue-review -w my-course -e 12 --cues 1-20 --decision c
 python -m uvle transcript cue-review -w my-course -e 12 --cues 21 --decision needs_correction --note "audio says 38,6" --yes
 ```
 
-If a cue is wrong, correct the subtitle file yourself, then register the new revision (run this when you have
-finished editing; `collection rescan` does the same for the whole collection):
+If the videos show captions, compare the transcripts with them first (offline, no AI call). The review sheets then
+show the caption, the differences and a proposal next to each cue:
 
 ```powershell
-python -m uvle transcript refresh -w my-course -e 12
+python -m uvle collection caption-review -w my-course my-course --asr off   # add --asr auto if Whisper is configured
+python -m uvle collection caption-report -w my-course my-course             # totals; easiest episodes first
+python -m uvle collection caption-candidates -w my-course my-course --entries 12   # separate SRT copy + diff
+python -m uvle collection review-sheets -w my-course my-course
+```
+
+A caption that agrees is evidence, not verification: captions can be wrong, and short "summary" captions do not
+show every spoken word.
+
+If a cue is wrong, correct the subtitle file yourself. Looking never registers anything; applying is a separate step:
+
+```powershell
+python -m uvle collection changes -w my-course my-course                    # read-only: what changed on disk
+python -m uvle collection apply-changes -w my-course SRC-...@new:... --yes  # registers exactly that content (RAW)
+python -m uvle transcript refresh -w my-course -e 12                        # or: one episode, when you finished editing
+python -m uvle collection prepare -w my-course my-course                    # rebuild the transcript alignment
 ```
 
 Verify exactly the revisions you checked, one at a time or in bulk:

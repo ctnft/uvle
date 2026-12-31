@@ -441,6 +441,88 @@
         }
       }
     },
+    "caption_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "region_left": {
+          "type": "number",
+          "description": "Caption region: left edge as a fraction of the frame width.",
+          "default": 0.0,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "region_top": {
+          "type": "number",
+          "description": "Caption region: top edge as a fraction of the frame height.",
+          "default": 0.735,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "region_width": {
+          "type": "number",
+          "description": "Caption region: width as a fraction of the frame width.",
+          "default": 1.0,
+          "minimum": 0.05,
+          "maximum": 1
+        },
+        "region_height": {
+          "type": "number",
+          "description": "Caption region: height as a fraction of the frame height.",
+          "default": 0.2,
+          "minimum": 0.02,
+          "maximum": 1
+        },
+        "ocr_language": {
+          "type": "string",
+          "description": "Installed Windows OCR language used to read captions (Latin script).",
+          "default": "en-US"
+        },
+        "verbatim_share": {
+          "type": "number",
+          "description": "Share of transcript words found in the captions from which captions count as verbatim; below it they are treated as summaries.",
+          "default": 0.9,
+          "minimum": 0.5,
+          "maximum": 1
+        },
+        "max_targeted_frames": {
+          "type": "integer",
+          "description": "Extra caption crops per episode where retained frames show no usable caption (0 = none).",
+          "default": 60,
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "asr_python": {
+          "type": "string",
+          "description": "Absolute path of a Python that has openai-whisper installed. Empty: local speech recognition is off.",
+          "default": ""
+        },
+        "asr_model": {
+          "type": "string",
+          "description": "Absolute path of a local Whisper model file. Nothing is ever downloaded.",
+          "default": ""
+        },
+        "asr_language": {
+          "type": "string",
+          "description": "Spoken language code for local speech recognition.",
+          "default": "id"
+        },
+        "asr_min_ram_mb": {
+          "type": "integer",
+          "description": "Do not start speech recognition with less available RAM.",
+          "default": 2200,
+          "minimum": 512,
+          "maximum": 65536
+        },
+        "asr_timeout_seconds": {
+          "type": "integer",
+          "description": "Upper bound for one speech recognition run.",
+          "default": 3600,
+          "minimum": 30,
+          "maximum": 86400
+        }
+      }
+    },
     "ai": {
       "type": "object",
       "additionalProperties": false,

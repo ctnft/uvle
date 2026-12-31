@@ -108,7 +108,9 @@ def collection_review(ws, collection_ref: str, *, order: str = "priority") -> di
 
 def write_sheets(ws, collection_ref: str, *, entries: list[str] | None = None) -> dict[str, Any]:
     from ..sources.manager import active_video_path
+    from ..transcript.caption_compare import MATERIAL
     from ..transcript.review_sheet import episode_sheet, index_page
+    from .caption_review import current_comparison
     store = ws.store
     rep = collection_review(ws, collection_ref)
     out_dir = ws.path("reports", "transcript-review")
@@ -122,7 +124,13 @@ def write_sheets(ws, collection_ref: str, *, entries: list[str] | None = None) -
             video = active_video_path(ws, r["episode_id"])
         except FileNotFoundError:
             video = None
-        page, _ = episode_sheet(ws, r["episode_id"], label=r["label"], video_path=video)
+        rev = current_revision(store, r["episode_id"])
+        comparison = current_comparison(store, rev) if rev else None
+        if comparison:
+            s = comparison["summary"]
+            r |= {"caption_style": s["caption_style"], "caption_open": s["to_review"],
+                  "caption_material": sum(s["outcomes"][o] for o in MATERIAL)}
+        page, _ = episode_sheet(ws, r["episode_id"], label=r["label"], video_path=video, comparison=comparison)
         name = f"{r['position']:04d}-{r['episode_id']}.html"
         (out_dir / name).write_text(page, encoding="utf-8")
         r["sheet"] = name
