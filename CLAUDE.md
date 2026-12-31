@@ -57,7 +57,11 @@ changing behaviour. CLI reference: README.md.
     issues as `suspected_transcript_issue` findings. Never mark a revision HUMAN_VERIFIED on the user's behalf; only
     `uvle transcript verify --yes` run by, or explicitly confirmed by, the user does that (ADR-015). Likewise,
     human adjudications are recorded only by `uvle adjudicate record --yes` on the user's own decisions (ADR-027);
-    never decide them on the user's behalf.
+    never decide them on the user's behalf. **Exception (ADR-038, approved by the owner 2026-12-31):** separately
+    stored, machine-generated correction candidates and reconciled transcript artifacts are allowed when the original
+    SRT and video stay unchanged, every modification is traceable to preserved evidence, unresolved differences stay
+    visible, and the artifact is clearly marked machine-generated. A candidate never invents missing speech, never
+    passes for a human-verified revision and never silently replaces the active transcript.
 18. `learning.require_human_verified_transcript` and `learning.require_critical_coverage` stay locked. Never report
     an episode as learned while CRITICAL evidence is uninspected. Do not weaken the validator to make a run pass.
 19. Never present source-grounded knowledge as validated, profitable or a trading plan. External verification is
