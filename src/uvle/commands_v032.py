@@ -26,6 +26,9 @@ def cmd_collection(args, config, root) -> int:
     from .collection.depth import DepthError
     from .collection.manifest import CollectionError
     sub = args.collection_command
+    from . import commands_v04
+    if sub in commands_v04.V04_COLLECTION:
+        return commands_v04.cmd_collection(args, config, root)
     ws = _open(args, config, root, view=sub in ("status", "plan", "coverage", "list"))
     try:
         store = ws.store
@@ -90,24 +93,8 @@ def cmd_collection(args, config, root) -> int:
                                                "unavailable; no AI work runs for it"))
             return 0
         if sub == "refresh":
-            entries = cm.entries(store, col["id"])
-            counts = {"entries": 0, "raised": 0, "cleared": 0, "superseded": 0, "chunks_added": 0}
-            for e in entries:
-                s = planner.summarise_episode(ws, e["episode_id"])
-                c = review.sync(ws, e["episode_id"], summary=s, collection_id=col["id"], entry_id=e["id"])
-                for k in ("raised", "cleared", "superseded"):
-                    counts[k] += c[k]
-                plan_ = chunks.for_episode(ws, e["episode_id"])
-                if plan_:
-                    counts["chunks_added"] += chunks.record_plan(store, e["episode_id"], e["source_sha256"], plan_)
-                if s["prepared"]:
-                    from .learning.engine import LearningBlocked, LearningEngine
-                    try:
-                        ledger.rebuild(ws, e["episode_id"], chunk_plan=plan_,
-                                       report=LearningEngine(ws, e["episode_id"]).coverage_report())
-                    except (LearningBlocked, FileNotFoundError):
-                        pass
-                counts["entries"] += 1
+            from .collection import sync
+            counts = sync.refresh(ws, col["id"])
             _out(counts, args.json, "refreshed (no AI): " + "  ".join(f"{k}={v}" for k, v in counts.items()))
             return 0
         if sub == "accept":
@@ -371,6 +358,8 @@ def add_parsers(commands, ws_parser) -> None:
     cv = w(csub.add_parser("coverage", help="Coverage ledger summary (read-only)"))
     cv.add_argument("collection")
     cv.add_argument("--entry")
+    from .commands_v04 import add_collection
+    add_collection(csub)
 
     se = commands.add_parser("session", help="Budget-bounded, user-approved learning sessions (ADR-026)")
     ssub = se.add_subparsers(dest="session_command", required=True)

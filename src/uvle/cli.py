@@ -45,6 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_v03_commands(commands)
     from .commands_v032 import add_parsers
     add_parsers(commands, _ws_parser)
+    from .commands_v04 import add_parsers as add_v04
+    add_v04(commands)
     return parser
 
 
@@ -66,6 +68,8 @@ def _add_v02_commands(commands) -> None:
     clone.add_argument("name", help="Name of the copy")
     lst = wsub.add_parser("list", help="List workspaces")
     lst.add_argument("--json", action="store_true")
+    from .commands_v04 import add_workspace
+    add_workspace(wsub)
 
     imp = _ws_parser(commands, "import", "Register videos (+ matching subtitles); originals are never modified")
     imp.add_argument("paths", nargs="+", help="Video files and/or directories")
@@ -185,6 +189,17 @@ def _add_v03_commands(commands) -> None:
     cmp_.add_argument("--old", type=int)
     cmp_.add_argument("--new", type=int)
     ep(trsub.add_parser("findings", help="Re-check V0.2 pilot contradiction items against the current revision"))
+    asx = ep(trsub.add_parser("assess", help="Deterministic findings for a revision: structural, heuristic and "
+                                             "your cue decisions (never a verification; no AI)"))
+    asx.add_argument("--revision", type=int, help="Revision number (default: current)")
+    cr = ep(trsub.add_parser("cue-review", help="Record YOUR decision on cues of a revision (needs --yes; the "
+                                                "transcript and its verification state are unchanged)"))
+    cr.add_argument("--revision", type=int, help="Revision number (default: current)")
+    cr.add_argument("--cues", required=True, help="1-based cue numbers: 3, 3-7 or 3,5,9-11")
+    cr.add_argument("--decision", required=True, choices=("checked_ok", "needs_correction", "uncertain", "cleared"))
+    cr.add_argument("--note", default="")
+    cr.add_argument("--evidence", default="", help="What you checked against (e.g. audio, on-screen text)")
+    cr.add_argument("--yes", action="store_true", help="I listened to these cues myself")
 
     le = commands.add_parser("learn", help="Multi-pass evidence-grounded learning (supervised Claude calls)")
     lesub = le.add_subparsers(dest="learn_command", required=True)
@@ -230,6 +245,8 @@ def _add_v03_commands(commands) -> None:
     ki.add_argument("--json", action="store_true")
     kv = ep(knsub.add_parser("validate", help="Re-run deterministic validation on stored results (no AI)"))
     kv.add_argument("--domain")
+    from .commands_v04 import add_knowledge
+    add_knowledge(knsub)
 
     co = commands.add_parser("comprehension", help="Synthetic comprehension tests of the extracted knowledge")
     cosub = co.add_subparsers(dest="comprehension_command", required=True)
@@ -273,7 +290,8 @@ def _dispatch_v02(args: argparse.Namespace, root: Path) -> int:
     from .workspace import WorkspaceError
     from . import commands_v03 as c3
     from . import commands_v032 as c32
-    handlers = {"collection": c32.cmd_collection, "session": c32.cmd_session, "review": c32.cmd_review,
+    from . import commands_v04 as c4
+    handlers = {"skill": c4.cmd_skill, "workflow": c4.cmd_workflow, "collection": c32.cmd_collection, "session": c32.cmd_session, "review": c32.cmd_review,
                 "transcript": c3.cmd_transcript, "learn": c3.cmd_learn, "knowledge": c3.cmd_knowledge,
                 "comprehension": c3.cmd_comprehension, "report": c3.cmd_report, "adjudicate": c3.cmd_adjudicate, "workspace": c.cmd_workspace, "import": c.cmd_import, "episodes": c.cmd_episodes,
                 "preprocess": c.cmd_preprocess, "resume": c.cmd_resume, "status": c.cmd_status,

@@ -14,6 +14,9 @@ from .transcript import revisions as rv
 
 # -- transcript ------------------------------------------------------------------------------------------
 def cmd_transcript(args, config, root) -> int:
+    from . import commands_v04
+    if args.transcript_command in commands_v04.V04_TRANSCRIPT:
+        return commands_v04.cmd_transcript_review(args, config, root)
     ws = _open(args, config, root, view=args.transcript_command in ("status", "revisions"))
     try:
         episode = _episode(ws, args.episode)
@@ -285,6 +288,9 @@ def cmd_learn(args, config, root) -> int:
 
 
 def cmd_knowledge(args, config, root) -> int:
+    from . import commands_v04
+    if args.knowledge_command in commands_v04.V04_KNOWLEDGE:
+        return commands_v04.cmd_knowledge(args, config, root)
     ws = _open(args, config, root, view=args.knowledge_command in ("list", "inspect"))
     try:
         store = ws.store

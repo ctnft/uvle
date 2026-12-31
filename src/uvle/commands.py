@@ -52,6 +52,9 @@ def cmd_workspace(args, config, root) -> int:
         print(f"created workspace {ws.name} at {ws.root}")
         ws.close()
         return 0
+    if args.workspace_command == "promote":
+        from .commands_v04 import cmd_promote
+        return cmd_promote(args, config, root)
     if args.workspace_command == "clone":
         from .learning.experiment import clone_workspace
         ws = clone_workspace(args.source, args.name, config, root)
