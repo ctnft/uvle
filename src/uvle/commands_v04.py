@@ -73,6 +73,8 @@ def add_collection(csub) -> None:
                                                    "no transcript and no verification state)"))
     cr.add_argument("collection")
     cr.add_argument("--entries", nargs="+", help="positions, episode numbers or ids (default: all)")
+    cr.add_argument("--cached-only", action="store_true", help="compare again from stored readings only: no new "
+                    "frames, OCR or speech recognition")
     cr.add_argument("--asr", choices=("off", "auto", "always"), default="auto",
                     help="auto: only episodes whose captions leave numbers, meaning or cues open")
     cr.add_argument("-q", "--quiet", action="store_true")
@@ -354,7 +356,8 @@ def cmd_collection(args, config, root) -> int:
             return 0 if all("state" in r for r in out["results"]) else 4
         if sub == "caption-review":
             log = None if args.quiet or args.json else (lambda m: print(m, flush=True))
-            out = cr.review_collection(ws, args.collection, entries=args.entries, asr=args.asr, log=log)
+            out = cr.review_collection(ws, args.collection, entries=args.entries, asr=args.asr,
+                                       cached_only=args.cached_only, log=log)
             _out(out, args.json, _caption_text(out["report"], limit=0) +
                  "".join(f"\nnot compared #{f['position']}: {f['reason']}" for f in out["failed"]))
             return 0 if not out["failed"] else 4

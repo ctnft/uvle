@@ -44,7 +44,8 @@ document.querySelectorAll('button.t').forEach(b=>b.addEventListener('click',()=>
 v.currentTime=parseFloat(b.dataset.t);v.play();}));
 if(v){v.addEventListener('timeupdate',()=>{const t=v.currentTime*1000;rows.forEach(r=>r.classList.toggle('now',
 +r.dataset.s<=t&&t<+r.dataset.e));});}
-const G={material:['numerical_conflict','semantic_conflict','timing_mismatch'],numerical:['numerical_conflict'],
+const G={material:['numerical_conflict','numerical_uncertain','semantic_conflict','timing_mismatch'],
+numerical:['numerical_conflict','numerical_uncertain'],
 typo:['possible_typo'],term:['terminology_difference'],missing:['caption_unavailable','caption_unreadable',
 'audio_uncertain','unresolved'],match:['exact_match','normalized_match']};
 function shown(r){const f=document.getElementById('ff').checked,u=document.getElementById('fu').checked,
@@ -112,15 +113,28 @@ def _evidence(ws, c: dict | None) -> str:
     if c is None:
         return '<span class="muted">not compared</span>'
     good = c["outcome"] in ("exact_match", "normalized_match")
-    parts = [f'<span class="b {"ok" if good else ("structural" if "conflict" in c["outcome"] else "heuristic")}" '
+    parts = [f'<span class="b {"ok" if good else ("structural" if "conflict" in c["outcome"] or c["outcome"] == "numerical_uncertain" else "heuristic")}" '
              f'title="{_e(c["reason"])}">{_e(c["outcome"])}</span>']
-    parts += [_crop(ws, e) for e in c["evidence"][:1]]
+    numeric = [d for d in c["differences"] if d["kind"] in ("numerical_conflict", "numerical_uncertain")]
+    parts += [_crop(ws, e) for e in c["evidence"][:2 if numeric else 1]]
     if c["caption_text"]:
         parts.append(f'<div class="ev"><b>caption:</b> {_e(c["caption_text"])}</div>')
     if c.get("audio_text"):
         parts.append(f'<div class="ev"><b>audio (machine):</b> {_e(c["audio_text"])}</div>')
     if not good:
         parts.append(f'<div class="ev muted">{_e(c["reason"])}</div>')
+    for d in numeric:
+        parts.append(f'<div class="ev warn"><b>number to check</b>: transcript <mark>{_e(d["transcript"] or "nothing")}</mark>, '
+                     f'machine reading of the caption <mark>{_e(d["caption"] or "nothing")}</mark> ({d["readings"]} reading(s); '
+                     f'{d.get("agreeing_readings", 0)} agree with the transcript). Look at the picture and listen. '
+                     f'Neither value is proposed.</div>')
+    if not numeric:
+        for r in c.get("caption_number_readings", []):
+            others = ", ".join(f"{k} ({n}x)" for k, n in r["other_readings"].items())
+            parts.append(f'<div class="ev muted">the caption number {_e(r["shown"])} was also read as {_e(others)}</div>')
+    if c.get("ambiguous_numbers"):
+        parts.append(f'<div class="ev muted">ambiguous separator, meaning not decided: '
+                     f'{_e(", ".join(c["ambiguous_numbers"]))}</div>')
     if c.get("proposal"):
         p = c["proposal"]
         parts.append(f'<div class="ev prop"><b>proposal</b> ({_e(p["certainty"])}): {_e(p["suggested_text"])}</div>')

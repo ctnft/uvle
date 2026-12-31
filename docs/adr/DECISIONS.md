@@ -929,3 +929,33 @@ transcript not verified". Until then only the strict pathway produces authoritat
 **Alternatives rejected.** Relaxing the locked rule (silently weakens every existing guarantee); a new value in the
 transcript state enum (mixes machine and human dimensions); storing provisional records next to strict ones (one missed
 filter would leak them into a Skill).
+
+## ADR-040: Numerical differences are never hidden (accepted by the owner 2026-12-31)
+
+**Context.** The review sheet of one episode showed a decimal number in the transcript and the same digits without the
+decimal comma in the OCR text, labelled `normalized_match`. The number normalisation was not the cause: it kept the two values
+apart. The comparison dropped any difference as soon as *one* OCR reading agreed with the transcript, and a test
+fixed that behaviour. The picture shows the comma; OCR lost it in some of the readings.
+
+**Decision** (`textnorm-v5`, `caption-compare-v7`, `transcript-reconcile-v3`; ADR-038 and ADR-039 otherwise unchanged).
+- New outcome `numerical_uncertain`: the readings of a caption disagree about a number, only one reading shows it, or a
+  number was heard but not read. It counts as material and goes to the owner even if one reading, or a second
+  Whisper run, agrees with the transcript. It also applies when the chosen reading agrees and another does not.
+- Every numerical difference names its issue: separator, value, sign, unit, range, label or missing.
+- Currencies, a missing unit, fractions (`1/2`), a negative number after another number, and leading zeros (`0618`)
+  are no longer lost in normalisation. `Rp100` equals `100 rupiah`, not `$100` or `100`.
+- A label with other digits (`M15`/`M5`) is a numerical difference. In capital labels only, `1`/`I` and `0`/`O` count as
+  the same glyph (`TP1` read as `TPI`); two different digits never do.
+- A number is never part of a proposal, so candidate SRT files no longer contain changed numbers (35 before). Those 35
+  existed only in stored comparisons and in the separate, unverified correction candidates (ADR-038). An audit of all
+  264 stored reconciliations (three rule versions, 88 episodes each) found no changed number in any of them, so
+  provisional learning could never have received one. Older comparisons stay stored as history with
+  `is_current=0`; no report, candidate, reconciliation or session reads them.
+- The first reconciliation rules (v1) did change words of direction or result in 17 cues. They were replaced by v2
+  before the provisional pathway was activated; v2 and v3 contain no such change.
+- `collection caption-review --cached-only` compares again from stored readings and extracts nothing.
+
+**Limits.** The counts are detected differences, not transcript errors and not an accuracy score. If transcript and all
+readings share a wrong number, or no frame shows it, nothing is detected. Two
+similar captions that follow each other can still be merged; their numbers then appear as uncertain, which costs a look
+but hides nothing.

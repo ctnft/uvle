@@ -136,8 +136,8 @@ verification state is unchanged (87 RAW, 1 HUMAN_VERIFIED) and no subtitle file 
 | Cues with a readable caption | 4 021 (3 without a caption, 2 unreadable) |
 | Matching the caption (exact / formatting only) | 2 266 (771 / 1 495) |
 | Close-spelling differences / technical terms | 952 / 162 |
-| Numerical / semantic conflicts | 36 / 197 |
-| Unresolved, mostly because 18 episodes use condensed captions | 408 |
+| Numerical conflicts / uncertain numbers / semantic conflicts | 48 / 8 / 181 (before ADR-040: 36 / 0 / 197) |
+| Unresolved, mostly because 18 episodes use condensed captions | 404 |
 | Cues to check | 1 760 (44 %) |
 | Frames read | 8 511 retained frames reused, 867 crops extracted (37.7 MB) |
 | OCR time | about 6–10 s per episode, once; recomputing all 88 from the cache takes about 25 s |
@@ -147,6 +147,9 @@ Quality checks on real content:
 
 - In two pilot episodes, 46 of 49 flagged cues were true subtitle/caption differences; the 3 false alarms were fixed.
 - A review of all 78 numerical conflicts found many that were notation only ("2R" and "dua R", "+100" and "plus
-  seratus", "2 juta 500 ribu" and "Rp2.500.000"). After the narrow normalisation in `textnorm-v4`, 36 remain.
+  seratus", "2 juta 500 ribu" and "Rp2.500.000"). After the narrow normalisation in `textnorm-v4`, 36 remained.
+- Numerical integrity audit (ADR-040): 20 cues were newly classed as numerical. Four of them had been labelled a match;
+  in all four the picture agrees with the transcript (two OCR misreadings, two merged neighbouring captions). The
+  others had been shown as another kind of difference. No reconciled text changed.
 - Not measured: how many errors the comparison misses. A cue that matches its caption may still differ from the
   speech, because a caption is not the audio.

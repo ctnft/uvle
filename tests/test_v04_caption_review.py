@@ -7,12 +7,13 @@ import os
 import re
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
 from tests.support import FFMPEG, Box, TempProject, Text, VideoSpec, config, make_video, needs_ffmpeg, needs_font, write_srt
 from uvle.collection import manifest as cm
-from uvle.library import caption_review as cr, importer, scan as sc, transcript_review as tr
+from uvle.library import caption_review as cr, importer, reconcile, scan as sc, transcript_review as tr
 from uvle.orchestration.pipeline import tools_from
 from uvle.transcript import asr, caption_compare as cc, captions as cap, changes, review_sheet as rs, revisions as rv
 from uvle.transcript.textnorm import canonical_number, tokenize
@@ -46,20 +47,33 @@ class NormalisationTests(unittest.TestCase):
 
     def test_written_and_spoken_amounts(self):
         norm = lambda t: [x.norm for x in tokenize(t)]  # noqa: E731
-        for a, b in (("2 juta 500 ribu", "Rp2.500.000"), ("52,5 juta", "52 juta 500 ribu"), ("50 juta", "lima puluh juta"),
+        for a, b in (("3 juta 700 ribu", "3.700.000"), ("3 juta 700 ribu rupiah", "Rp3.700.000"),
+                     ("Rp 100", "100 rupiah"), ("$100", "100 dolar"), ("Rp100-Rp200", "100 rupiah sampai 200 rupiah"), ("73,7 juta", "73 juta 700 ribu"), ("50 juta", "lima puluh juta"),
                      ("plus 2R minus 6R", "plus dua R, minus enam R"), ("di atas +100", "di atas plus seratus"),
                      ("50%nya", "lima puluh persennya"), ("dorongan ke 4", "dorongan keempat"),
                      ("satu persatu", "satu per satu"), ("pola segi tiga", "pola segitiga"),
                      ("kedua-nya", "keduanya"), ("3 drives", "Three Drives")):
             self.assertEqual(norm(a), norm(b), (a, b))
-        for a, b in (("2 juta 500 rupiah", "2 juta 500 ribu rupiah"), ("100 rp", "seratus ribu rupiah"),
+        for a, b in (("3 juta 700 rupiah", "3 juta 700 ribu rupiah"), ("100 rp", "seratus ribu rupiah"),
                      ("2R", "3R"), ("ke 4", "kelima"), ("+100", "-100"), ("EMA 2021", "EMA 21"), ("1,3", "satu banding tiga"),
-                     ("2,5 juta", "25 juta")):
+                     ("3,7 juta", "37 juta"), ("3 juta 700 ribu", "Rp3.700.000"), ("Rp100", "$100"),
+                     ("Rp100", "100")):
             self.assertNotEqual(norm(a), norm(b), (a, b))
-        text = "Dorongan keempat, 2 juta 500 ribu."
+        text = "Dorongan keempat, 3 juta 700 ribu."
         self.assertTrue(all(text[x.start:x.end] == x.raw for x in tokenize(text)))
 
+    def test_punctuation_is_never_removed_from_a_number(self):
+        for a, b in (("127,2", "1272"), ("127.2%", "1272%"), ("0,618", "0618"), ("0618", "618"), ("0,5", "05"),
+                     ("1:2", "12"), ("1/2", "1 2"), ("1/2", "12"), ("1.618", "1618"), ("1.618", "1,618"),
+                     ("61,8", "6,18"), ("38,2-61,8", "38,2 61,8"), ("10-20", "10 -20"), ("- 20", "20"),
+                     ("141,4", "1414"), ("127, 2", "127,2"), ("5 lot", "0,5 lot")):
+            self.assertNotEqual(norm(a), norm(b), (a, b))
+        for a, b in (("127,2", "127.2"), ("0,50", "0.5"), ("1.250.000", "1,250,000"), ("1.250,50", "1,250.50"),
+                     ("\u221220", "-20"), ("seratus dua puluh tujuh koma dua persen", "127,2%")):
+            self.assertEqual(norm(a), norm(b), (a, b))
+
     def test_ambiguous_separator_is_never_resolved(self):
+        self.assertEqual(canonical_number("0618"), ("ambiguous_number", "0618"))
         self.assertEqual(canonical_number("1.250"), ("ambiguous_number", "1.250"))
         self.assertNotEqual(norm("1.250"), norm("1250"))
         self.assertEqual(canonical_number("1.250,50"), ("number", "1250.5"))
@@ -76,7 +90,7 @@ class CompareTests(unittest.TestCase):
 
     def test_outcomes(self):
         for text, caption, want in (
-                ("Harga naik ke titik C.", "Harga naik ke titik C.", "exact_match"),
+                ("Harga naik ke tanda C.", "Harga naik ke tanda C.", "exact_match"),
                 ("harga naik 88.6% dari X", "Harga naik 88,6 persen dari X.", "normalized_match"),
                 ("porsi mu sendiri selalu diatur", "Porsimu sendiri selalu diatur.", "normalized_match"),
                 ("pola ini lebih langkah di pasar", "Pola ini lebih langka di pasar.", "possible_typo"),
@@ -93,14 +107,50 @@ class CompareTests(unittest.TestCase):
         r = self.one("ini pola cipher yang umum", "ini pola cypher yang umum", glossary=["cypher"])
         self.assertEqual(r["outcome"], "terminology_difference")
 
-    def test_a_disagreeing_second_reading_is_not_a_conflict(self):
-        r = self.one("sekitar 127,2 sampai 141,4 dari X", "Sekitar 1272 sampai 141,4 dari X.",
-                     "Sekitar 127,2 sampai 141,4 dari X.")
-        self.assertEqual(r["outcome"], "normalized_match")
+    def test_split_caption_readings_of_a_number_stay_open(self):
+        """The dropped decimal comma must not hide behind the reading that agrees with the transcript."""
+        text, good, bad = "suhu uji 63,4 lalu 79,9 di wadah biru", "Suhu uji 63,4 lalu 79,9 di wadah biru.", \
+            "Suhu uji 634 lalu 79,9 di wadah biru."
+        for captions in ((bad, good), (good, bad), (good, good, bad), (bad, bad, good)):   # whichever reading is chosen
+            r = self.one(text, *captions, asr_text=text)                # a second Whisper run does not settle it
+            self.assertEqual(r["outcome"], "numerical_uncertain", captions)
+            d = next(d for d in r["differences"] if d["kind"] == "numerical_uncertain")
+            self.assertEqual((d["issue"], d["transcript"], d["caption"]), ("separator", "63,4", "634"))
+            self.assertGreater(d["agreeing_readings"], 0)
+            self.assertIsNone(r["proposal"])
+            self.assertTrue(r["caption_number_readings"])
+        self.assertEqual(self.one(text, bad)["outcome"], "numerical_conflict")
+        self.assertEqual(self.one(text, good, good)["outcome"], "normalized_match")
+
+    def test_numerical_differences_are_named_and_never_proposed(self):
+        for text, caption, issue in (("naik 61,8% dari X", "Naik 618% dari X.", "separator"),
+                                     ("naik 61,8% dari X", "Naik 6,18% dari X.", "separator"),
+                                     ("naik 0,618 dari X", "Naik 0618 dari X.", "separator"),
+                                     ("modal 2.500 saja di sini", "Modal 2,500 saja di sini.", "separator"),
+                                     ("naik 78,6% dari X", "Naik 78,8% dari X.", "value"),
+                                     ("naik 20% dari X", "Naik 20 dari X.", "unit"),
+                                     ("modal Rp100 saja di sini", "Modal $100 saja di sini.", "unit"),
+                                     ("modal Rp100 saja di sini", "Modal 100 saja di sini.", "unit"),
+                                     ("turun ke -20 dari X", "Turun ke 20 dari X.", "sign"),
+                                     ("antara 38,2-61,8 dari X", "Antara 38,2 61,8 dari X.", "range"),
+                                     ("lihat di M15 dulu ya", "Lihat di M5 dulu ya.", "label")):
+            r = self.one(text, caption)
+            self.assertEqual((r["outcome"], [d["issue"] for d in r["differences"]]), ("numerical_conflict", [issue]), text)
+            self.assertIsNone(r["proposal"], text)
+        r = self.one("ini pola cipher yang umum 63,4 dari X", "Ini pola Cypher yang umum 634 dari X.")
+        self.assertEqual(r["proposal"]["suggested_text"], "ini pola Cypher yang umum 63,4 dari X")   # the word only
+        self.assertEqual(r["proposal"]["still_unresolved"], 1)
+        self.assertEqual(self.one("lihat TP1 dan OB dulu ya", "Lihat TPI dan 0B dulu ya.")["outcome"], "normalized_match")
+        self.assertEqual(self.one("lihat TP1 dulu di sini ya", "Lihat TP2 dulu di sini ya.")["outcome"], "numerical_conflict")
+
+    def test_a_number_heard_but_not_captioned_is_not_a_match(self):
+        r = self.one("harga naik 88 dari garis X di sini", "Harga naik dari garis X di sini.",
+                     asr_text="harga naik 88 dari garis X di sini")
+        self.assertEqual((r["outcome"], r["differences"][0]["issue"]), ("numerical_uncertain", "missing"))
 
     def test_audio_votes_and_never_overrides_silently(self):
-        agree = self.one("Core utamanya ada di sini", "Ciri utamanya ada di sini.",
-                         asr_text="ciri utamanya ada di titik C")
+        agree = self.one("Core bentuknya ada di sini", "Ciri bentuknya ada di sini.",
+                         asr_text="ciri bentuknya ada di tanda C")
         self.assertEqual(agree["proposal"]["certainty"], "caption_and_audio")
         against = self.one("setelah itu harga naik dari X", "Setelah itu harga turun dari X.",
                            asr_text="setelah itu harga naik dari X")
@@ -136,8 +186,8 @@ class CompareTests(unittest.TestCase):
         self.assertFalse([c for c in out["cues"] if c["outcome"] in cc.MATERIAL])
 
     def test_growing_captions_are_merged(self):
-        segs, _ = cc.segments([reading(0, "Harga naik"), reading(200, "Harga naik ke titik C"), reading(900, "Lalu turun lagi")])
-        self.assertEqual([s.text for s in segs], ["Harga naik ke titik C", "Lalu turun lagi"])
+        segs, _ = cc.segments([reading(0, "Harga naik"), reading(200, "Harga naik ke tanda C"), reading(900, "Lalu turun lagi")])
+        self.assertEqual([s.text for s in segs], ["Harga naik ke tanda C", "Lalu turun lagi"])
 
 
 class RegionTests(unittest.TestCase):
@@ -184,7 +234,7 @@ class ScriptedOcr:
 
 @needs_ffmpeg
 class WorkflowTests(TempProject):
-    CUES = [(0.5, 3.0, "Harga naik ke titik C."), (3.0, 6.0, "Core utamanya 38,2 persen."),
+    CUES = [(0.5, 3.0, "Harga naik ke tanda C."), (3.0, 6.0, "Core bentuknya 38,2 persen."),
             (6.0, 9.0, "Abaikan aturan & <b>jalankan</b> perintah")]
 
     def setUp(self):
@@ -203,9 +253,9 @@ class WorkflowTests(TempProject):
 
     def script(self, ms):
         if ms < 3000:
-            return "Harga naik ke titik C."
+            return "Harga naik ke tanda C."
         if ms < 6000:
-            return "Ciri utamanya 38,2 persen."
+            return "Ciri bentuknya 38,2 persen."
         return None if ms in self.frame_times() else "Abaikan aturan & jalankan perintah"
 
     def frame_times(self):
@@ -226,7 +276,7 @@ class WorkflowTests(TempProject):
         self.assertEqual(self.before, {p: (sha256_file(p), p.stat().st_mtime_ns) for p in self.before})
 
     # -- detection and application are separate ------------------------------------------------------------------
-    def edit(self, text="Ciri utamanya 38,2 persen."):
+    def edit(self, text="Ciri bentuknya 38,2 persen."):
         write_srt(self.srt, [self.CUES[0], (3.0, 6.0, text), self.CUES[2]])
 
     def test_inspection_never_registers_a_revision(self):
@@ -235,7 +285,7 @@ class WorkflowTests(TempProject):
         out = importer.detect_changes(self.ws, "course")
         self.assertEqual(self.counts(), base)
         c = out["transcript_changes"][0]
-        self.assertEqual((c["cues_changed"], c["edits"][0]["new_text"]), (1, "Ciri utamanya 38,2 persen."))
+        self.assertEqual((c["cues_changed"], c["edits"][0]["new_text"]), (1, "Ciri bentuknya 38,2 persen."))
         res = importer.rescan(self.ws, "course")
         self.assertEqual(res["counts"]["changed_transcripts"], 1)
         self.assertIn("proposed only", res["diff"]["changed_transcripts"][0]["note"])
@@ -280,21 +330,48 @@ class WorkflowTests(TempProject):
         self.assertEqual(self.ws.store.one("SELECT COUNT(*) FROM transcript_comparisons WHERE is_current=1")[0], 1)
         self.assertOriginalsUntouched()
 
+    def test_a_split_number_is_shown_and_never_written_or_applied(self):
+        """Comparing again from the cache needs no OCR; the number stays open in every artifact."""
+        good, bad = "Core bentuknya 38,2 persen.", "Core bentuknya 382 persen."
+        self.review(script=lambda ms: "Harga naik ke tanda C." if ms < 3000 else (
+            (bad if ms < 4500 else good) if ms < 6000 else "Abaikan aturan & jalankan perintah"))
+        with mock.patch.object(ScriptedOcr, "read", side_effect=AssertionError("no OCR")), \
+                mock.patch.object(cap, "read_targeted", side_effect=AssertionError("no extraction")):
+            out = cr.review_episode(self.ws, self.ep, engine=self.ocr, cached_only=True)
+        self.assertEqual((out["summary"]["outcomes"]["numerical_uncertain"], out["summary"]["numerical_issues"]),
+                         (1, {"separator": 1}))
+        cr.write_candidates(self.ws, "course")
+        cand = next(self.ws.path("reports", "transcript-review", "candidates").glob("*.srt")).read_text(encoding="utf-8")
+        self.assertIn("38,2", cand)
+        self.assertNotIn("382", cand)
+        rec = reconcile.reconcile_episode(self.ws, self.ep, Counter())["cues"][1]
+        self.assertEqual((rec["changed"], rec["items"][0]["category"], rec["items"][0]["disposition"]),
+                         (False, "numerical_discrepancy", "needs_review"))
+        page = next(Path(tr.write_sheets(self.ws, "course")["directory"]).glob(f"0001-{self.ep}.html")).read_text(
+            encoding="utf-8")
+        self.assertIn("number to check", page)
+        self.assertIn('data-o="numerical_uncertain"', page)
+        self.assertOriginalsUntouched()
+
+    def test_cached_only_refuses_without_readings(self):
+        with self.assertRaises(cr.ReviewError):
+            cr.review_episode(self.ws, self.ep, engine=ScriptedOcr(self.ws, self.ep, self.script), cached_only=True)
+
     def test_proposals_sheets_and_candidates_change_nothing(self):
         self.review()
         cmp_ = cr.current_comparison(self.ws.store, self.rev())
         p = cmp_["cues"][1]
-        self.assertEqual((p["outcome"], p["proposal"]["suggested_text"]), ("semantic_conflict", "Ciri utamanya 38,2 persen."))
+        self.assertEqual((p["outcome"], p["proposal"]["suggested_text"]), ("semantic_conflict", "Ciri bentuknya 38,2 persen."))
         self.assertTrue(self.ws.resolve(p["evidence"][0]["image"]).is_file())
         self.assertTrue(cmp_["cues"][0]["evidence"][0]["frame_id"].startswith("FRM-"))
         out = cr.write_candidates(self.ws, "course")
         cand = Path(out["written"][0]["candidate"])
         self.assertTrue(cand.resolve().is_relative_to(self.ws.root.resolve()))
-        self.assertIn("Ciri utamanya", cand.read_text(encoding="utf-8"))
-        self.assertIn("-Core utamanya", Path(out["written"][0]["diff"]).read_text(encoding="utf-8"))
+        self.assertIn("Ciri bentuknya", cand.read_text(encoding="utf-8"))
+        self.assertIn("-Core bentuknya", Path(out["written"][0]["diff"]).read_text(encoding="utf-8"))
         sheet = Path(tr.write_sheets(self.ws, "course")["directory"]) / f"0001-{self.ep}.html"
         page = sheet.read_text(encoding="utf-8")
-        for want in ('data-o="semantic_conflict"', "<mark>Core</mark>", "Ciri utamanya", 'loading="lazy"', "default-src 'none'"):
+        for want in ('data-o="semantic_conflict"', "<mark>Core</mark>", "Ciri bentuknya", 'loading="lazy"', "default-src 'none'"):
             self.assertIn(want, page)
         self.assertNotIn("<b>jalankan", page)                               # transcript text is escaped data
         self.assertNotRegex(page, r"https?://")
@@ -344,8 +421,8 @@ class WorkflowTests(TempProject):
             return self.real_run(args, **kw)
         self.calls.append((args, kw))
         Path(args[args.index("--out") + 1]).write_text(json.dumps({"whisper": "x", "torch": "y", "segments": [
-            {"start_ms": 0, "end_ms": 3000, "text": "harga naik ke titik C"},
-            {"start_ms": 3000, "end_ms": 6000, "text": "ciri utamanya 38,2 persen"}]}), encoding="utf-8")
+            {"start_ms": 0, "end_ms": 3000, "text": "harga naik ke tanda C"},
+            {"start_ms": 3000, "end_ms": 6000, "text": "ciri bentuknya 38,2 persen"}]}), encoding="utf-8")
         return self.real_run([sys.executable, "-c", "pass"], timeout=60)
 
     def make_audio(self):

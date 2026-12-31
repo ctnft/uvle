@@ -3,8 +3,10 @@
 Normalisation is used for *comparison only*. Every token keeps its original text and offsets; nothing here writes or
 corrects a transcript. What may be treated as equal is limited to formatting: Unicode form, case, punctuation,
 ``%`` versus "persen", a decimal comma versus a decimal point, spoken versus written numbers and amounts
-("2 juta 500 ribu", "Rp2,5 juta", "2R", "ke 4"/"keempat", "plus"/"+") and a few common spelling variants. Sign, decimal placement, percentages, ranges, negation, direction and conditions stay distinct.
-A number such as ``1.250`` (thousands or decimals?) is marked ambiguous and never resolved.
+("2 juta 500 ribu", "2,5 juta", "Rp100"/"100 rupiah", "2R", "ke 4"/"keempat", "plus"/"+") and a few common spelling
+variants. Sign, decimal placement, percentages, currencies, a missing unit, fractions, ranges, negation, direction and
+conditions stay distinct. Punctuation is never removed from a number: ``127,2`` is not ``1272``.
+A number such as ``1.250`` (thousands or decimals?) or ``0618`` (a lost separator?) is ambiguous and never resolved.
 """
 from __future__ import annotations
 
@@ -13,9 +15,9 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-NORM_VERSION = "textnorm-v4"
+NORM_VERSION = "textnorm-v5"
 
-_TOKEN = re.compile(r"(?P<rp>[Rr][Pp]\.?(?=\s?\d))|(?P<rr>\d+(?=[Rr]\b))|(?P<mixed>[^\W_]*[^\W\d_][^\W_]*(?:['’`][^\W\d_]+)*)|(?P<num>\d+(?:[.,:]\d+)*)|(?P<pct>%)|"
+_TOKEN = re.compile(r"(?P<cur>[Rr][Pp]\.?(?=\s?\d)|(?:US)?\$(?=\s?\d))|(?P<slash>(?<=\d)\s?/\s?(?=\d))|(?P<rr>\d+(?=[Rr]\b))|(?P<mixed>[^\W_]*[^\W\d_][^\W_]*(?:['’`][^\W\d_]+)*)|(?P<num>\d+(?:[.,:]\d+)*)|(?P<pct>%)|"
                     r"(?P<dash>[-−–—])|(?P<plus>\+)|(?P<amp>&)|(?P<sym>[<>=≥≤≠])")
 UNITS = {"nol": 0, "satu": 1, "dua": 2, "tiga": 3, "empat": 4, "lima": 5, "enam": 6, "tujuh": 7, "delapan": 8,
          "sembilan": 9}
@@ -28,7 +30,9 @@ _ENGLISH = {"two": "2", "three": "3", "four": "4", "five": "5"}
 _PREFIXED = re.compile(r"(ke|per)(satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)")
 _RANGE = {"sampai", "hingga"}
 # spelling only; no variant changes the meaning of a sentence
-VARIANTS = {"tau": "tahu", "kalo": "kalau", "trend": "tren"}
+VARIANTS = {"tau": "tahu", "kalo": "kalau", "trend": "tren", "rp": "rupiah", "dollar": "dolar", "usd": "dolar"}
+CURRENCY = {"rupiah", "dolar"}
+_AMOUNT_NEXT = re.compile(r"\s*(?:[Rr][Pp]\.?\s?|(?:US)?\$\s?)?\d")
 NEGATION = frozenset("tidak bukan jangan tanpa belum tak nggak enggak gak no not never".split())
 DIRECTION = frozenset("naik turun atas bawah bullish bearish beli jual buy sell long short support resistance high low "
                       "tinggi rendah tertinggi terendah lebih kurang positif negatif sebelum sesudah setelah kiri kanan "
@@ -42,13 +46,13 @@ CRITICAL = NEGATION | DIRECTION | CONDITION
 class Token:
     raw: str
     norm: str
-    kind: str          # word | number | ambiguous_number | percent | sign | range | symbol
+    kind: str          # word | number | ambiguous_number | percent | sign | range | ratio | symbol
     start: int         # offsets in the original text
     end: int
 
     @property
     def numeric(self) -> bool:
-        return self.kind in ("number", "ambiguous_number", "percent", "sign", "range")
+        return self.kind in ("number", "ambiguous_number", "percent", "sign", "range", "ratio")
 
 
 def canonical_number(raw: str) -> tuple[str, str]:
@@ -57,6 +61,8 @@ def canonical_number(raw: str) -> tuple[str, str]:
         return "number", raw
     seps = [c for c in raw if c in ".,"]
     if not seps:
+        if len(raw) > 1 and raw[0] == "0":                                   # "0618" may be a misread "0,618"
+            return "ambiguous_number", raw
         return "number", str(int(raw))
     parts = re.split(r"[.,]", raw)
     grouped = all(len(p) == 3 for p in parts[1:]) and 1 <= len(parts[0]) <= 3 and parts[0].strip("0") != ""
@@ -87,7 +93,11 @@ def tokenize(text: str) -> list[Token]:
         prev = out[-1] if out else None
         before = text[m.start() - 1] if m.start() else " "
         after = text[m.end()] if m.end() < len(text) else " "
-        if kind == "rp":                                                     # the currency mark, not a value
+        if kind == "cur":                                                    # joined with its amount below
+            out.append(Token(raw, "dolar" if "$" in raw else "rupiah", "word", m.start(), m.end()))
+            continue
+        if kind == "slash":
+            out.append(Token(raw, "/", "ratio", m.start(), m.end()))
             continue
         if kind in ("num", "rr"):
             k, norm = canonical_number(unicodedata.normalize("NFKC", raw))
@@ -95,11 +105,12 @@ def tokenize(text: str) -> list[Token]:
         elif kind == "pct":
             out.append(Token(raw, "%", "percent", m.start(), m.end()))
         elif kind == "dash":
-            after_number = prev is not None and prev.kind in ("number", "ambiguous_number", "percent") \
+            after_number = prev is not None and (prev.kind in ("number", "ambiguous_number", "percent") or prev.norm in
+                                                 _SCALE or prev.norm in CURRENCY) \
                 and text[prev.end:m.start()].strip() == ""
-            if not (after.isdigit() or (after_number and text[m.end():].lstrip()[:1].isdigit())):
+            if not _AMOUNT_NEXT.match(text, m.end()):
                 continue                                                     # hyphenated words, trailing dashes
-            if after_number:
+            if after_number and not (before.isspace() and after.isdigit()):  # "10 -20" may be a negative number
                 out.append(Token(raw, "..", "range", m.start(), m.end()))
             elif not before.isalnum():
                 out.append(Token(raw, "-", "sign", m.start(), m.end()))
@@ -130,7 +141,7 @@ def tokenize(text: str) -> list[Token]:
                 out.append(Token(raw, "%", "percent", m.start(), m.end()))
             else:
                 out.append(Token(raw, VARIANTS.get(word, word), "word", m.start(), m.end()))
-    return _merge_ranges(_merge_amounts(_merge_spoken(out, text), text))
+    return _merge_ranges(_merge_currency(_merge_amounts(_merge_spoken(out, text), text), text))
 
 
 def _merge_spoken(toks: list[Token], text: str) -> list[Token]:
@@ -222,6 +233,23 @@ def _merge_amounts(toks: list[Token], text: str) -> list[Token]:
     return out
 
 
+def _merge_currency(toks: list[Token], text: str) -> list[Token]:
+    """``Rp100`` and ``100 rupiah`` are one amount; ``100`` without a unit and ``$100`` are others."""
+    out: list[Token] = []
+    for t in toks:
+        prev = out[-1] if out else None
+        amount = ("number", "ambiguous_number")
+        if prev is not None and t.kind in amount and prev.kind == "word" and prev.norm in CURRENCY and \
+                re.fullmatch(r"[Rr][Pp]\.?|(?:US)?\$", prev.raw):
+            out[-1] = Token(text[prev.start:t.end], f"{t.norm} {prev.norm}", t.kind, prev.start, t.end)
+        elif prev is not None and t.kind == "word" and t.norm in CURRENCY and prev.kind in amount and (
+                " " not in prev.norm or prev.norm.endswith(" " + t.norm)) and not re.search(r"[$]", t.raw):
+            out[-1] = Token(text[prev.start:t.end], f"{prev.norm.split(' ')[0]} {t.norm}", prev.kind, prev.start, t.end)
+        else:
+            out.append(t)
+    return out
+
+
 def _merge_ranges(toks: list[Token]) -> list[Token]:
     """``38,2 sampai 61,8`` and ``38,2-61,8`` express the same range."""
     out = list(toks)
@@ -241,8 +269,28 @@ def numbers(tokens) -> list[str]:
     return [t.norm for t in tokens if t.numeric]
 
 
+def number_issue(x, y) -> str:
+    """What is different between two unequal numeric passages. A description, never a resolution."""
+    marks_only = {t.kind for t in (*x, *y) if t.numeric}
+    if marks_only and marks_only <= {"percent", "sign", "range", "ratio"}:
+        return "unit" if "percent" in marks_only else ("sign" if "sign" in marks_only else "range")
+    if not numbers(x) or not numbers(y):
+        return "label" if any(c.isdigit() for t in (*x, *y) for c in t.norm) and x and y and not numbers(x + y) \
+            else "missing"
+    values = lambda toks: [t.norm.split(" ")[0] for t in toks if t.kind in ("number", "ambiguous_number")]  # noqa: E731
+    marks = lambda toks, k: [t.norm for t in toks if t.kind == k]                                 # noqa: E731
+    if values(x) == values(y):
+        if marks(x, "sign") != marks(y, "sign"):
+            return "sign"
+        return "range" if any(marks(x, k) != marks(y, k) for k in ("range", "ratio")) else "unit"
+    digits = lambda toks: re.sub(r"\D", "", "".join(t.raw if re.search(r"\d", t.raw) else t.norm   # noqa: E731
+                                                    for t in toks if t.numeric))
+    return "separator" if digits(x) == digits(y) else "value"
+
+
 def critical(tokens) -> list[str]:
     return sorted(t.norm for t in tokens if t.norm in CRITICAL)
 
 
-__all__ = ["NORM_VERSION", "Token", "tokenize", "canonical_number", "joined", "numbers", "critical", "CRITICAL"]
+__all__ = ["NORM_VERSION", "Token", "tokenize", "canonical_number", "joined", "numbers", "number_issue", "critical", "CRITICAL",
+           "CURRENCY"]

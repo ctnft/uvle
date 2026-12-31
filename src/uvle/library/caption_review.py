@@ -58,7 +58,7 @@ def _extra_times(result: dict, readings: list[dict], limit: int) -> list[int]:
     out: list[int] = []
     for c in result["cues"]:
         partial = result["caption_style"] == "verbatim" and any(
-            d["kind"] in ("unresolved", "caption_unreadable") for d in c["differences"])
+            d["kind"] in ("unresolved", "caption_unreadable", "numerical_uncertain") for d in c["differences"])
         if c["outcome"] not in NEEDS_EVIDENCE and not partial:
             continue
         for share in (0.2, 0.5, 0.8):                       # start, middle and end: a caption can change inside a cue
@@ -68,7 +68,9 @@ def _extra_times(result: dict, readings: list[dict], limit: int) -> list[int]:
     return out[:limit]
 
 
-def review_episode(ws, episode_id: str, *, engine: cap.OcrEngine | None = None, asr: str = "auto") -> dict[str, Any]:
+def review_episode(ws, episode_id: str, *, engine: cap.OcrEngine | None = None, asr: str = "auto",
+                   cached_only: bool = False) -> dict[str, Any]:
+    """``cached_only`` compares again from stored readings and speech recognition; nothing is extracted or recognised."""
     from ..orchestration.pipeline import tools_from
     from ..sources.manager import active_video_path
     if asr not in ASR_MODES:
@@ -79,15 +81,20 @@ def review_episode(ws, episode_id: str, *, engine: cap.OcrEngine | None = None, 
         raise ReviewError(f"{episode_id} has no transcript revision")
     engine = engine or engine_for(ws.config)
     ok, why = engine.available()
-    if not ok:
+    if not ok and not cached_only:
         raise ReviewError(f"no local OCR: {why}")
     tools, ident, t0 = tools_from(ws), engine.identity(), time.monotonic()
     try:
         video: Path | None = active_video_path(ws, episode_id)
     except FileNotFoundError:
         video = None
-    stats: dict[str, Any] = {"retained": cap.read_retained(ws, episode_id, engine, tools)}
+    stats: dict[str, Any] = {"retained": {"read": 0, "cached_only": True} if cached_only else
+                             cap.read_retained(ws, episode_id, engine, tools)}
     readings = cap.readings(ws, episode_id, ident)
+    if cached_only and not readings:
+        raise ReviewError("no stored caption readings for the current OCR engine and caption region")
+    if cached_only:
+        video = None                                         # neither targeted frames nor speech recognition
     audio = None if asr == "off" else asr_mod.cached(ws, episode_id)
     key, result = _compare(ws, rev, readings, audio)
     # Times near an existing reading are not asked again, so a repeat run extracts nothing.
@@ -125,9 +132,13 @@ def _needs_audio(result: dict) -> bool:
 def summarise(result: dict) -> dict[str, Any]:
     outcomes = {o: 0 for o in cc.OUTCOMES}
     certainty: dict[str, int] = {}
+    issues: dict[str, int] = {}
     evidence = {"cues_with_caption": 0, "cues_with_retained_frame": 0, "cues_with_targeted_frame": 0}
     for c in result["cues"]:
         outcomes[c["outcome"]] += 1
+        for d in c["differences"]:
+            if d["kind"] in cc.NUMERICAL:
+                issues[d["issue"]] = issues.get(d["issue"], 0) + 1
         origins = {e["origin"] for e in c["evidence"]}
         evidence["cues_with_caption"] += bool(c["caption_text"])
         evidence["cues_with_retained_frame"] += "retained" in origins
@@ -137,7 +148,8 @@ def summarise(result: dict) -> dict[str, Any]:
             certainty[k] = certainty.get(k, 0) + 1
     return {"cues": len(result["cues"]), "caption_style": result["caption_style"],
             "caption_word_share": result["caption_word_share"], "audio_compared": result["audio_compared"],
-            "outcomes": outcomes, "proposals": certainty, **evidence,
+            "outcomes": outcomes, "proposals": certainty, **evidence, "numerical_issues": issues,
+            "cues_with_ambiguous_numbers": sum(1 for c in result["cues"] if c.get("ambiguous_numbers")),
             "to_review": sum(1 for c in result["cues"] if c["outcome"] not in MATCHES)}
 
 
@@ -159,14 +171,14 @@ def _selected(ws, col: dict, entries: list[str] | None) -> list[dict]:
 
 
 def review_collection(ws, collection_ref: str, *, entries: list[str] | None = None, asr: str = "auto",
-                      engine: cap.OcrEngine | None = None, log=None) -> dict[str, Any]:
+                      engine: cap.OcrEngine | None = None, cached_only: bool = False, log=None) -> dict[str, Any]:
     """Every entry in turn. Each finished episode is committed, so an interrupted run continues where it stopped."""
     col = cm.get(ws.store, collection_ref)
     engine = engine or engine_for(ws.config)
     done, failed = [], []
     for e in _selected(ws, col, entries):
         try:
-            r = review_episode(ws, e["episode_id"], engine=engine, asr=asr)
+            r = review_episode(ws, e["episode_id"], engine=engine, asr=asr, cached_only=cached_only)
         except (ReviewError, cap.CaptionError, OSError, RuntimeError) as exc:
             failed.append({"position": e["position"], "episode_id": e["episode_id"], "reason": str(exc)})
             if log:

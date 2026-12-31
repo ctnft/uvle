@@ -232,6 +232,21 @@ class PathwayTests(_LessonCase):
         self.assertTrue(any("provisional learning pathway" in p for p in res["problems"]))
         self.assertEqual(self.ws.store.one("SELECT COUNT(*) FROM knowledge_records")[0], 0)   # the source is untouched
 
+    def test_visual_results_made_before_the_copy_are_not_paid_again(self):
+        """Visual passes see no transcript, so a RAW episode can finish them once in the strict workspace."""
+        self.fake = FakeLearner()
+        self.run_directly(self.ws)                                           # RAW: only the visual passes may run
+        visual = [Path(c["cwd"]).name for c in self.fake.calls]
+        self.assertTrue(visual and all("visual" in n for n in visual), visual)
+        done = {r[0]: r[1] for r in self.ws.store.query("SELECT stage_key, fingerprint FROM learning_stages WHERE "
+                                                        "status='complete'")}
+        ws = self.provisional()                                              # starts a new call list
+        self.assertEqual(self.learn(ws)["state"], "COMPLETED")
+        names = [Path(c["cwd"]).name for c in self.fake.calls]
+        self.assertTrue(names and not any("visual" in n for n in names), names)
+        again = {r[0]: r[1] for r in ws.store.query("SELECT stage_key, fingerprint FROM learning_stages")}
+        self.assertTrue(all(again[k] == v for k, v in done.items()))
+
     def test_reconciliation_is_required_and_sessions_are_not_interchangeable(self):
         strict = model.build_manifest(self.ws, "course", entries=None, budgets={"calls": 5}, operations=["visual"],
                                       expires_in_hours=1)

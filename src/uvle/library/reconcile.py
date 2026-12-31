@@ -33,7 +33,7 @@ from ..util.hashing import fingerprint
 from .caption_review import _selected, _srt_ts, current_comparison
 from .transcript_review import ReviewError
 
-RECONCILE_VERSION = "transcript-reconcile-v2"
+RECONCILE_VERSION = "transcript-reconcile-v3"
 DISPOSITIONS = ("applied", "not_needed", "needs_review", "unresolved")
 CATEGORIES = ("formatting_normalization", "orthographic_correction", "technical_terminology", "numerical_discrepancy",
               "semantic_discrepancy", "caption_summarization", "missing_speech", "unreadable_evidence",
@@ -87,8 +87,10 @@ def classify(diff: dict, style: str, vocab: Counter) -> tuple[str, str, str]:
         return "formatting_normalization", "not_needed", "same words, other formatting; the original wording is kept"
     if kind == "caption_unreadable":
         return "unreadable_evidence", "unresolved", diff["reason"]
-    if kind == "numerical_conflict":
+    if kind in cc.NUMERICAL:
         return "numerical_discrepancy", "needs_review", diff["reason"]
+    if kind == "unresolved" and cc._numeric_change(x, y) and x and y:
+        return "numerical_discrepancy", "needs_review", "a number differs between the transcript and a condensed caption"
     if kind == "unresolved":
         if style == "summary":
             return "caption_summarization", "unresolved", "the caption is condensed; it does not replace the speech"
