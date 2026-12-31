@@ -187,7 +187,7 @@ class SourceManager:
             with store.transaction():
                 known = store.one("SELECT 1 FROM source_files WHERE episode_id=? AND kind='video' AND path=?",
                                   (episode_id, str(video)))
-                if known is None:
+                if known is None and not self._relocate(episode_id, "video", video, digest, stat):
                     self._add_file(episode_id, "video", video, digest, stat)   # same content, new location
             status = "duplicate"
         added = self._register_subtitles(episode_id, video, subtitles)
@@ -221,6 +221,8 @@ class SourceManager:
                     store.conn.execute("UPDATE source_files SET status='active', size_bytes=?, mtime_ns=? WHERE id=?",
                                        (sub.stat().st_size, sub.stat().st_mtime_ns, exists["id"]))
                     changed = True
+                else:
+                    self._relocate(episode_id, "subtitle", sub, sub_digest, sub.stat())
             row = store.one("SELECT id FROM source_files WHERE episode_id=? AND kind='subtitle' AND sha256=?",
                             (episode_id, sub_digest))
             rev_id = register_revision(store, episode_id, row["id"], sub)
@@ -254,6 +256,19 @@ class SourceManager:
                                                         "WHERE episode_id=? ORDER BY revision", (episode_id,))]
         return {"checked": [p.name for p in paths], "missing": [p.name for p in missing], "changed": added,
                 "new_revisions": len(after) - before, "revisions": after}
+
+    def _relocate(self, episode_id: str, kind: str, path: Path, digest: str, stat: os.stat_result) -> bool:
+        """The same content (sha256) found at a new path while every recorded location of it is gone: the file was
+        moved. Only the record's location is updated; content identity, revisions and stage results are unchanged.
+        Called inside a transaction. Returns True if a record was moved."""
+        store = self.ws.store
+        rows = store.query("SELECT id, path FROM source_files WHERE episode_id=? AND kind=? AND sha256=?",
+                           (episode_id, kind, digest))
+        if not rows or any(r["path"] == str(path) or Path(r["path"]).is_file() for r in rows):
+            return False
+        store.conn.execute("UPDATE source_files SET path=?, size_bytes=?, mtime_ns=? WHERE id=?",
+                           (str(path), stat.st_size, stat.st_mtime_ns, rows[0]["id"]))
+        return True
 
     def _add_file(self, episode_id: str, kind: str, path: Path, digest: str, stat: os.stat_result,
                   language: str | None = None, fmt: str | None = None) -> None:
