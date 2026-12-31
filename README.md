@@ -86,7 +86,7 @@ terminal is not a confirmation (ADR-029).
 | `uvle adjudicate record -w <ws> [-e] --file F --yes` · `uvle adjudicate list …` · `uvle adjudicate digest … --kind K --subject S` | Record **your** decisions on comprehension answers, knowledge records and coverage resolutions as a separate, append-only human score set bound to the exact stored subject (ADR-027). `list` and `digest` are read-only. No AI |
 | `uvle report episode -w <ws> [-e]` | Write the private learning report to `workspaces/<ws>/reports/EPISODE_<n>_LEARNING_REPORT.md` |
 
-V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; V0.3.2 is not yet accepted):
+V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; accepted 2026-12-30 as a deterministically tested milestone, live validation pending):
 
 | Command | Purpose |
 |---|---|
@@ -99,6 +99,26 @@ V0.3.2 collections, sessions and the review queue (ADR-026, ADR-030–032; V0.3.
 | `uvle session status\|list -w <ws> [SES-…]` | Budgets by category (approved, reserved, attempted, completed, failed, unknown, released), events, approvals. Read-only. The remaining subscription quota is not visible to UVLE |
 | `uvle session cancel\|extend\|recover -w <ws> SES-… … --yes` | Cancel; add budget or time as a new manifest revision; decide an invocation whose outcome is unknown (`--decision retry_task\|skip_task`) |
 | `uvle review list\|show -w <ws> …` · `uvle review decide -w <ws> ITEM DECISION --note N --yes` | Review queue (blocking and non-blocking items, append-only history). Decisions are yours; blocking items are cleared only by the real action |
+
+V0.4 / V0.4.1 local ingestion, global knowledge and Agent Skills (ADR-033–037; implemented, pending owner review;
+none of these commands makes a model call). Step by step on Windows: [docs/QUICKSTART_WINDOWS.md](docs/QUICKSTART_WINDOWS.md).
+
+| Command | Purpose |
+|---|---|
+| `uvle collection scan -w <ws> --path <folder> [--overrides f.json] [--no-probe]` | Recursive discovery and pairing; writes a scan manifest `SCN-…`. Registers nothing; never follows links or junctions; refuses drive roots and the home folder |
+| `uvle collection import -w <ws> --scan SCN-… [--collection NAME] [--yes]` | Preview, then register the reviewed pairs as one collection (no video copies; ambiguous pairs are left for you) |
+| `uvle collection prepare\|inventory\|rescan -w <ws> COL` | Deterministic preprocessing; files, gaps and states; detect new, changed, moved, missing and duplicate files |
+| `uvle collection transcripts -w <ws> COL` · `uvle collection transcript-verify -w <ws> TOKEN… --note N --yes` | Revisions awaiting your verification; verify exactly the revisions you reviewed (`SRC-…@rev:sha`) |
+| `uvle collection transcript-review -w <ws> COL [--order priority\|position]` · `uvle collection review-sheets -w <ws> COL [--entries …]` | Collection transcript statistics, deterministic findings and a review priority queue; static local HTML review sheets (video, cues, findings). Verifies nothing |
+| `uvle transcript assess -w <ws> -e EP` · `uvle transcript cue-review -w <ws> -e EP --cues 3-7 --decision checked_ok\|needs_correction\|uncertain\|cleared [--note N] --yes` | Findings for one revision; your cue-level decisions, bound to the exact cue content (never transferred to an edited revision; never a verification) |
+| `uvle collection verify-manifest -w <ws> COL [--entries …]` · `uvle collection transcript-verify -w <ws> --manifest F --note N --yes` | Bulk verification of exactly the revisions you kept in the manifest (full sha256 checked) |
+| `uvle knowledge build -w <ws> [--collection COL]` · `search` · `relations` · `index-status` | Incremental cross-episode index (SQLite, FTS5 when available); roles authoritative / clarification-only / excluded |
+| `uvle knowledge relation-decide -w <ws> REL confirm\|reject --note N --yes` · `uvle knowledge relate … --yes` | Your decisions on relationship candidates (never merged or resolved automatically) |
+| `uvle skill compile -w <ws> COL [--spec f.json]` · `list` · `inspect` · `validate` | Deterministic Skill packages from authoritative knowledge; immutable versions; structural gates |
+| `uvle skill review\|release\|withdraw -w <ws> NAME --version N --note N --yes` | Your status decisions (never automatic) |
+| `uvle skill export -w <ws> NAME [--version N] [--to DIR] [--zip] [--allow-draft]` | Local folder or ZIP copy; never installed into an agent or uploaded |
+| `uvle workflow status\|advance -w <ws> COL` | Next step and exact command; run every due deterministic step (never starts a session) |
+| `uvle workspace promote PILOT --into TARGET [--yes]` | Check, then replace a target with its validated isolated pilot copy (old target archived) |
 
 Typical V0.3 flow after correcting a subtitle yourself:
 
@@ -145,6 +165,9 @@ workspaces/          private material and derived data (git-ignored)
 [V0.2 acceptance](docs/reports/V0_2_ACCEPTANCE_REPORT.md) ·
 [Security tests](docs/reports/SECURITY_TEST_REPORT.md) ·
 [Resources](docs/reports/RESOURCE_USAGE_REPORT.md) ·
+[Windows quick start](docs/QUICKSTART_WINDOWS.md) ·
+[Local ASR feasibility](docs/TRANSCRIPT_ASR_FEASIBILITY.md) ·
+[V0.4 implementation](docs/reports/V0_4_IMPLEMENTATION_REPORT.md) ·
 [Decisions](docs/adr/DECISIONS.md)
 
 ## Principles

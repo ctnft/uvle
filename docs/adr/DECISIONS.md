@@ -679,3 +679,139 @@ V0.3.3.
     `stale_adjudication` instead.
 - **Eligibility.** Eligibility never consults collection acceptance. Flagged, rejected or decided knowledge stays
   ineligible even when the episode is technically complete and accepted (tested).
+
+## ADR-033: Local folder ingestion (2026-12-30, V0.4; implementation direction approved by the owner 2026-12-31)
+
+**Decision.**
+- `uvle collection scan --path <folder>` discovers videos (`.mp4 .mkv .mov .webm`) and transcripts recursively and
+  writes a reviewable scan manifest (`SCN-…`, content-addressed, under `<ws>/library/scans/`). Nothing is
+  registered by a scan, and the originals are only read (hashing reuses a size+mtime cache).
+- **Root safety.** The path must be an existing absolute directory. A drive root or the home directory is refused.
+  Symlinks, junctions and other reparse points are never followed, directory loops are cut by a visited set, UVLE
+  workspaces and `.git` are skipped, and walks stop at 200 000 entries.
+- **Numbering** is a proposal (keyword such as `EP`, `Episode`, `Part`, else a numeric prefix; filename before
+  folder). Conflicts are reported. Overrides (`--overrides file.json`: transcript, episode_number, exclude) are the
+  owner's. Gaps are informational and never block. The highest number is never treated as a file count.
+- **Pairing priority:** explicit override → exact stem (`stem` or `stem.<lang>`) → same episode number → the
+  unique video/transcript pair in a directory → normalised name. A transcript claimed by several videos, or several
+  candidates, is `ambiguous`. An inferred pair whose transcript ends well beyond the video (10 % + 3 s) is demoted
+  to `ambiguous`. Statuses: exact_match, unique_inferred, explicit, ambiguous, transcript_missing, video_missing,
+  invalid_transcript, unsupported_transcript, duplicate_candidate.
+- Only `.srt`/`.vtt` are parsed. A plain-text transcript is reported as unsupported: timestamps are never invented.
+- **Import** (`collection import --scan SCN-… --yes`) is a preview without `--yes`. It refuses files changed since
+  the scan, registers through the existing `SourceManager` (no copy of the video), and positions entries at their
+  episode number when free. Episodes that share a number are never merged.
+- **Transcript verification stays human** (ADR-015). `collection transcripts` lists exact tokens
+  `SRC-…@<revision>:<sha prefix>`. `collection transcript-verify <tokens…> --note … --yes` verifies exactly those
+  revisions, and only after checking every token. File names, presence, parsing or collection approval never
+  imply verification.
+- `collection rescan` reports new, changed, replaced, moved, missing and duplicate files. A changed subtitle
+  becomes a new RAW revision through the existing refresh. Unchanged episodes are never relearned because another
+  episode was added.
+
+**Alternatives rejected.** Copying videos into the workspace (doubles disk use; the originals stay
+authoritative); fuzzy pairing without a uniqueness test (silent mis-pairing); deriving timing for plain text.
+
+## ADR-034: Global cross-episode knowledge index (2026-12-30, V0.4; implementation direction approved by the owner 2026-12-31)
+
+**Decision.**
+- SQLite tables from migration 8: `global_knowledge`, `knowledge_terms`, `knowledge_concepts`,
+  `knowledge_concept_links`, `knowledge_relations`, `knowledge_relation_events` and `knowledge_index_events`. FTS5
+  (`knowledge_fts`) is created lazily when the SQLite build supports it, with a term-table fallback. No vector
+  database, no embeddings, no AI.
+- **Roles** per record:
+  - `authoritative`: eligible under ADR-032 and an instructor claim (narrated or shown) or an evidence-derived
+    conclusion;
+  - `clarification_only`: flagged, open review item, not eligible yet, or a weaker claim class;
+  - `excluded`: rejected, superseded, unvalidated, or rejected as operational by the owner's adjudication.
+  An adjudication whose record digest no longer matches is ignored. Excluded records are never retrievable.
+- **Incremental.** Each record has an index fingerprint (record digest, role, reason). Only changed records are
+  rewritten and only their relations are re-derived. Every change is an event (revision history).
+- **Relations** use the ADR vocabulary. `source_record` relations (defines, depends_on) come from the records.
+  `deterministic_candidate` relations (introduces, possible_duplicate, reinforces, contradicts on mismatched
+  numeric values) are candidates only. Nothing is merged. A contradiction is never resolved by episode order. A
+  human decision (`knowledge relation-decide … --yes`, `knowledge relate … --yes`) is bound to the basis
+  fingerprint and becomes `stale` when either record changes.
+
+## ADR-035: Agent Skills compiler (2026-12-30, V0.4.1; implementation direction approved by the owner 2026-12-31)
+
+**Decision.**
+- `uvle skill compile <collection> [--spec file.json]` builds deterministic packages from authoritative records
+  only. The default is one collection-level Skill; a spec (`uvle.skill-spec/1`) defines topic Skills by kinds,
+  episodes or concepts.
+- **Package:** `SKILL.md` (frontmatter `name`, `description`) plus `references/` (only non-empty modules),
+  `evaluation/coverage.json`, `provenance/sources.json` and `provenance/knowledge-map.json`, `manifest.json` and
+  `CHANGELOG.md`. There are no scripts and no order-execution code.
+- **Content rules.**
+  - Every rule line cites its knowledge id, claim class, episode and time.
+  - Source text is quoted as inert Markdown.
+  - Records that look like prompt injection are quarantined and only listed in limitations.
+  - A number is a parameter only with an unambiguous anchor and a narrated, visible or calculated value. Otherwise
+    it is listed as "not a parameter".
+  - Contradictions and possible duplicates are listed unresolved.
+  - Partial collections disclose coverage, unlearned entries and gaps.
+  - `practical_validation` is always `not_validated`.
+- **Versions.** Each build is immutable (`<ws>/skills/<name>/v<N>/`). A recompile with an unchanged dependency
+  fingerprint creates nothing; otherwise version N+1 gets a changelog of changed and unchanged modules.
+- **Statuses.** The system sets `generated_draft` or `source_grounded_draft` (when the gates pass). Only the owner
+  sets `reviewed`, then `released`, or `withdrawn` (`--yes` and a note each). Review and release re-run the gates
+  and refuse stale or modified builds. `independently_validated` is not reachable in V0.4.1.
+- **Gates:** package hash, frontmatter, file set, links, citations, authoritative ids only, no excluded ids,
+  parameter anchors, required modules and coverage keys, injection text, private local paths, staleness.
+- **Export** (`skill export`) copies a released build (a draft only with `--allow-draft`) to a folder or a
+  deterministic ZIP. It never overwrites, installs or uploads. Media, transcripts, frames, model outputs and
+  databases are never part of a package.
+
+## ADR-036: Pilot promotion and the workflow coordinator (2026-12-30, V0.4; implementation direction approved by the owner 2026-12-31)
+
+**Decision.**
+- **Promotion.** `uvle workspace promote <pilot> --into <target> --yes` replaces a target with an isolated pilot
+  copy of it, after these checks:
+  - the copy baseline (per-table fingerprints recorded at clone time) still matches the target;
+  - both are at the current schema;
+  - no session is running and no invocation is unresolved;
+  - every new AI call belongs to an approved session;
+  - frames match their hashes;
+  - no lock is held.
+  The target directory is archived as `<target>-superseded-<stamp>` (never opened or modified), and the pilot
+  takes its name. Calls are not re-counted, no record is overwritten, and no acceptance is created. Without
+  `--yes` it is a check only.
+- **Workflow.** `uvle workflow status <collection>` shows each step and the exact next command, and marks the
+  owner's decisions. `uvle workflow advance <collection>` runs only deterministic steps: prepare, review refresh,
+  knowledge index, and compile when authoritative knowledge exists. It never creates, approves or runs a session
+  and never makes a model call.
+
+## ADR-037: Assisted transcript review (2026-12-31, V0.4; implementation direction approved by the owner 2026-12-31)
+
+**Context.** Verification by the user is the policy (ADR-015) and stays so. Listening to every cue of every
+episode before any learning can start does not scale to hundreds of episodes.
+
+**Decision.**
+- **Deterministic assessment** (`transcript/assess.py`, rules `transcript-assessment-v1`, thresholds in
+  `[transcript_review]`). Findings fall into three categories:
+  - `structural`: parse issues, empty cues, ordering, overlaps, a file that changed or is missing;
+  - `heuristic`: short or long cues, reading speed, gaps, late first cue, early or late end, repeated cues or
+    phrases, uncertainty markers, numbers and split numbers, glossary near-misses, inconsistent spellings;
+  - `confirmed`: only cues the user marked `needs_correction`.
+  Priority points rank where to look. They are not an accuracy score. Findings are cached per (revision, rule-set
+  hash) in `transcript_assessments` (migration 9) and are reproducible from the stored cues.
+- **Cue-level review** (`transcript cue-review … --yes`). Decisions (`checked_ok`, `needs_correction`,
+  `uncertain`, `cleared`) are append-only in `transcript_cue_reviews`. Each is bound to the revision and to the
+  cue's content and timing (`cue_sha256`). A new revision starts with none; earlier decisions are reported, never
+  transferred. Review of a replaced revision is refused. Status values: `not_reviewed`, `partially_reviewed`,
+  `all_cues_reviewed_not_verified`, `correction_needed`, `verified_by_you`. Reviewing every cue never verifies.
+  `transcript verify` refuses a revision with an open `needs_correction` mark.
+- **Collection review** (`collection transcript-review`): totals (episodes, hours, cues, structurally valid, with
+  concerns, raw, partially reviewed, verified, eligible, blocked) and a transparent priority queue.
+- **Review sheets** (`collection review-sheets`): static HTML under `<ws>/reports/transcript-review/`. A
+  Content-Security-Policy allows only local media and inline code; there is no server and no network request; all
+  text is escaped. Each page plays the local video, jumps to a cue, and shows findings, decisions and changes since
+  the previous revision. It prints the exact command for a decision and records nothing itself.
+- **Bulk verification** (`collection verify-manifest` → edit → `collection transcript-verify --manifest F --note N
+  --yes`). The manifest lists exact revisions with full sha256 and states the scope. Writing it verifies nothing.
+  On use, entries must carry a token and a full hash that agree, the workspace must match, and every listed
+  revision is checked against its content before any change. Pruned entries stay RAW, and stale entries are
+  refused one by one.
+- **Local ASR** is a proposal only (docs/TRANSCRIPT_ASR_FEASIBILITY.md). Its output would be heuristic machine
+  evidence, never verification.
+- Review aids are classified as operational configuration: they never change evidence or learning fingerprints.
